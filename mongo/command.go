@@ -101,7 +101,7 @@ func handshakeCommand(doc bsoncore.Document) Command {
 	}
 	cmd := Command(first.Key())
 	switch cmd {
-	case Hello, IsMaster, Ismaster, GetLastError:
+	case Hello, IsMaster, Ismaster:
 		if IsIsMasterValueTruthy(first.Value()) {
 			return cmd
 		}
