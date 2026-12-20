@@ -31,7 +31,9 @@ func handshakeVersion(t description.Topology) (int32, bool) {
 		if s.WireVersion == nil || s.Kind == description.Unknown {
 			continue
 		}
-		version = min(version, s.WireVersion.Max)
+		if s.WireVersion.Max < version {
+			version = s.WireVersion.Max
+		}
 		// An arbiter or uninitialized replica member alone cannot serve requests.
 		switch s.Kind {
 		case description.ServerKindRSMember:
