@@ -103,6 +103,8 @@ Passing a file or URL as the `-dynamic` argument will allow somewhat dynamic con
 
 This will disable writes to the proxy served from address `:12345`, and redirect any traffic sent to `/var/tmp/cluster1.sock` to the proxy running on `/var/tmp/cluster2.sock`. This is useful for minimal-downtime migrations between clusters.
 
+A dynamic configuration must contain a nonempty `Clusters` map. Invalid reloads, including unknown fields, leave the last valid configuration in effect. To clear a restriction, explicitly set `DisableWrites` to false or `RedirectTo` to an empty string for the address.
+
 ### Environment Variables
 
 All command-line options can be configured using environment variables. There are two ways to use environment variables:
@@ -186,6 +188,10 @@ mongobetween -denied-operations "drop,dropDatabase,delete" \
 ```
 
 Supported operations include: `find`, `insert`, `update`, `delete`, `aggregate`, `count`, `distinct`, `findAndModify`, `mapReduce`, `createIndexes`, `dropIndexes`, `drop`, `dropDatabase`, `listCollections`, `listIndexes`, `listDatabases`, `getMore`, and more.
+
+An operation allowlist must include the requested command and any permissions needed for output collections. Replacing a collection requires `insert` and `delete`. Merging results requires `insert` and `update`. Output collections also follow database and collection filters. The dynamic `DisableWrites` setting blocks both forms of output.
+
+Driver session and transaction controls on `admin` do not require adding `admin` to the database allowlist. Operation filters and explicit database denials still apply.
 
 #### Filtering Databases
 

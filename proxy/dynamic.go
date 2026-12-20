@@ -102,9 +102,22 @@ func (d *Dynamic) poll(url string, log *zap.Logger) error {
 		return err
 	}
 
-	config := DynamicClusters{}
-	if err = json.Unmarshal(body, &config); err != nil {
-		return err
+	// Validate the entire snapshot before replacing the last good policy.
+	var snapshot struct {
+		Clusters map[string]*DynamicCluster
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if !json.Valid(body) || decoder.Decode(&snapshot) != nil || len(snapshot.Clusters) == 0 {
+		return errors.New("invalid dynamic configuration: expected a nonempty Clusters map with known fields")
+	}
+
+	config := DynamicClusters{Clusters: make(map[string]DynamicCluster, len(snapshot.Clusters))}
+	for address, cluster := range snapshot.Clusters {
+		if address == "" || cluster == nil {
+			return errors.New("invalid dynamic cluster entry")
+		}
+		config.Clusters[address] = *cluster
 	}
 
 	d.mutex.Lock()
