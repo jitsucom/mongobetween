@@ -1,7 +1,5 @@
 package mongo
 
-import "strconv"
-
 // Pre-allocated tag prefixes
 const (
 	tagPrefixAddress = "address:"
@@ -23,8 +21,4 @@ func successTag(success bool) string {
 
 func addressTag(addr string) string {
 	return tagPrefixAddress + addr
-}
-
-func int64Tag(prefix string, val int64) string {
-	return prefix + strconv.FormatInt(val, 10)
 }

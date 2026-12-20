@@ -1,0 +1,8 @@
+{
+  "name": "mongobetween-driver-tests",
+  "private": true,
+  "dependencies": {
+    "mongodb": "7.10.0",
+    "mongodb-previous": "npm:mongodb@7.1.1"
+  }
+}

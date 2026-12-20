@@ -4,7 +4,17 @@
 `mongobetween` is used in production at Coinbase. It is currently deployed as a Docker sidecar alongside a Rails application using the [Ruby Mongo driver](https://github.com/mongodb/mongo-ruby-driver), connecting to a number of sharded MongoDB clusters. It was designed to connect to `mongos` routers who are responsible for server selection for read/write preferences (connecting directly to a replica set's `mongod` instances hasn't been battle tested).
 
 ### How it works
-`mongobetween` listens for incoming connections from an application, and proxies any queries to the [MongoDB Go driver](https://github.com/mongodb/mongo-go-driver) which is connected to a MongoDB cluster. It also intercepts any `ismaster` commands from the application, and responds with `"I'm a shard router (mongos)"`, without proxying. This means `mongobetween` appears to the application as an always-available MongoDB shard router, and any MongoDB connection issues or failovers are handled internally by the Go driver.
+The proxy multiplexes application requests over connections managed by the [MongoDB Go driver](https://github.com/mongodb/mongo-go-driver). It answers admin `isMaster` and `hello` requests locally. Clients see a standalone for single-server connections and a single router for replica sets and sharded clusters. Monitoring uses polling. The proxy does not expose upstream hosts or advertise streaming heartbeats.
+
+The advertised maximum wire version is the lowest observed among known servers, capped at 9 (MongoDB 4.4). Drivers that require version 9 need MongoDB 4.4 or later upstream. With `loadBalanced=true`, the Go driver does not report upstream versions, so the proxy retains version 8. When no server has been discovered yet, a handshake waits up to five seconds for discovery before closing the connection so clients can retry.
+
+### Testing
+Run `go test ./...` with Docker available. To include the previous and current Functions Server Node.js drivers against disposable MongoDB 8, run:
+
+```sh
+npm ci --prefix integration --ignore-scripts
+MONGOBETWEEN_TEST_NODE=1 go test -count=1 ./...
+```
 
 ### Installation
 ```
