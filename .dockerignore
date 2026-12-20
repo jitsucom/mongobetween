@@ -1,0 +1,11 @@
+*
+!Makefile
+!go.mod
+!go.sum
+!mongobetween.go
+!config
+!lruttl
+!mongo
+!proxy
+!util
+**/*_test.go

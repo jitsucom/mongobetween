@@ -24,7 +24,7 @@ Explicit list — all safe as unmodified library deps:
 
 | Package | Version | Ecosystem | License |
 |---|---|---|---|
-| `github.com/hashicorp/aws-sdk-go-base/v2` | v2.0.0-beta.65 | golang | MPL-2.0 |
+| `github.com/hashicorp/aws-sdk-go-base/v2` | v2.0.0-beta.74 | golang | MPL-2.0 |
 | `github.com/hashicorp/go-cleanhttp` | v0.5.2 | golang | MPL-2.0 |
-| `github.com/hashicorp/go-getter` | v1.8.3 | golang | MPL-2.0 |
-| `github.com/hashicorp/go-version` | v1.6.0 | golang | MPL-2.0 |
+| `github.com/hashicorp/go-getter` | v1.8.10 | golang | MPL-2.0 |
+| `github.com/hashicorp/go-version` | v1.9.0 | golang | MPL-2.0 |

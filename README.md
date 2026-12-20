@@ -9,7 +9,7 @@ The proxy multiplexes application requests over connections managed by the [Mong
 The advertised maximum wire version is the lowest observed among known servers, capped at 9 (MongoDB 4.4). Drivers that require version 9 need MongoDB 4.4 or later upstream. With `loadBalanced=true` in the upstream URI, the Go driver does not report upstream versions, so the proxy retains version 8. Clients connecting to mongobetween must omit `loadBalanced=true` because the proxy does not advertise a `serviceId`. When no server has been discovered yet, a handshake waits up to five seconds for discovery before closing the connection so clients can retry.
 
 ### Testing
-Run `go test ./...` with Docker available. To include the previous and current Functions Server Node.js drivers against disposable MongoDB 8, run:
+Run `go test ./...` with Docker available. To include the Functions Server Node.js driver against disposable MongoDB 8, run:
 
 ```sh
 npm ci --prefix integration --ignore-scripts
