@@ -28,8 +28,14 @@ func handshakeVersion(t description.Topology) (int32, bool) {
 	version := proxyMaxWireVersion
 	known := false
 	for _, s := range t.Servers {
-		if s.WireVersion != nil && s.Kind != description.Unknown {
-			version = min(version, s.WireVersion.Max)
+		if s.WireVersion == nil || s.Kind == description.Unknown {
+			continue
+		}
+		version = min(version, s.WireVersion.Max)
+		// An arbiter or uninitialized replica member alone cannot serve requests.
+		switch s.Kind {
+		case description.ServerKindStandalone, description.ServerKindMongos,
+			description.ServerKindRSPrimary, description.ServerKindRSSecondary:
 			known = true
 		}
 	}
