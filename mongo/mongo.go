@@ -62,9 +62,17 @@ func Connect(log *zap.Logger, sd *statsd.Client, opts *options.ClientOptions, pi
 			maxPoolSize = 20
 		}
 	}
-	opts.SetMaxConnecting(max(uint64(maxPoolSize/4), 2))
+	maxConnecting := uint64(maxPoolSize / 4)
+	if maxConnecting < 2 {
+		maxConnecting = 2
+	}
+	minPoolSize := uint64(maxPoolSize / 2)
+	if minPoolSize < 1 {
+		minPoolSize = 1
+	}
+	opts.SetMaxConnecting(maxConnecting)
 	opts.SetMaxConnIdleTime(30 * time.Minute)
-	opts.SetMinPoolSize(max(uint64(maxPoolSize/2), 1))
+	opts.SetMinPoolSize(minPoolSize)
 	opts.SetMaxPoolSize(uint64(maxPoolSize))
 	var err error
 	log.Info("Connect")
@@ -351,12 +359,13 @@ func (m *Mongo) processError(err error, ep driver.ErrorProcessor, addr address.A
 		fields = append(fields, zap.Int64("error_code", werr.Code))
 	}
 
-	// process the error
+	before := m.Description()
 	ep.ProcessError(err, conn)
 
 	// log if the error changed the topology
 	if errorChangesTopology(err) {
-		fields = append(fields, topologyChangedFields(new(m.Description()), new(m.Description()))...)
+		after := m.Description()
+		fields = append(fields, topologyChangedFields(&before, &after)...)
 		m.log.Error("Topology changing error", fields...)
 	}
 }

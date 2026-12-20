@@ -324,7 +324,7 @@ func parseFileLines(filePath string) ([]string, error) {
 	if filePath == "" {
 		return nil, nil
 	}
-	data, err := os.ReadFile(filePath)
+	data, err := os.ReadFile(filePath) // #nosec G304 -- Operator-selected allowlist file from CLI/env at startup, before accepting clients.
 	if err != nil {
 		return nil, fmt.Errorf("failed to read file %s: %w", filePath, err)
 	}
