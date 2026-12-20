@@ -242,3 +242,24 @@ func TestOpGetMore(t *testing.T) {
 	assert.Equal(t, int32(6), msg.numberToReturn)
 	assert.Equal(t, int64(7), msg.cursorID)
 }
+
+func TestFilterErrorResponse(t *testing.T) {
+	for _, op := range []Operation{&opQuery{reqID: 42}, &opGetMore{reqID: 42}} {
+		wm := FilterErrorResponse(op, "denied")
+		_, _, responseTo, code, _, ok := wiremessage.ReadHeader(wm)
+		assert.True(t, ok)
+		assert.Equal(t, int32(42), responseTo)
+		assert.Equal(t, wiremessage.OpReply, code)
+		decoded, err := Decode(wm)
+		assert.NoError(t, err)
+		reply := decoded.(*opReply)
+		assert.Equal(t, wiremessage.QueryFailure, reply.flags)
+		assert.Equal(t, int32(13), reply.documents[0].Lookup("code").Int32())
+		assert.Equal(t, "denied", reply.documents[0].Lookup("$err").StringValue())
+	}
+	for _, op := range []Operation{
+		&opKillCursors{}, &opInsert{}, &opUnknown{}, &opMsg{flags: wiremessage.MoreToCome},
+	} {
+		assert.Nil(t, FilterErrorResponse(op, "denied"))
+	}
+}

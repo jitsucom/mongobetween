@@ -139,15 +139,11 @@ func (c *connection) handleMessage() (err error) {
 		cmdColls := op.CommandsAndCollections()
 		if filterErr := c.filter.CheckAll(cmdColls); filterErr != nil {
 			c.log.Warn("Operation filtered", zap.Error(filterErr), zap.String("command", string(command)), zap.String("collection", collection))
-			// Unacknowledged writes have no response slot. Close the
-			// connection instead of sending an unsolicited reply.
-			if unacknowledged {
+			errRes := mongo.FilterErrorResponse(op, filterErr.Error())
+			if errRes == nil {
+				// Close denied one-way or unknown requests. An unsolicited
+				// response would be read as the next operation's reply.
 				return filterErr
-			}
-			errRes, buildErr := c.buildFilterErrorResponse(op.RequestID(), filterErr.Error())
-			if buildErr != nil {
-				err = fmt.Errorf("filter denied: %w (failed to build error response: %v)", filterErr, buildErr)
-				return
 			}
 			_, err = c.conn.Write(errRes)
 			return
@@ -326,23 +322,6 @@ func (c *connection) buildAuthErrorResponse(requestID int32, errMsg string) ([]b
 	doc = bsoncore.AppendStringElement(doc, "errmsg", errMsg)
 	doc = bsoncore.AppendInt32Element(doc, "code", 18) // AuthenticationFailed
 	doc = bsoncore.AppendStringElement(doc, "codeName", "AuthenticationFailed")
-	doc, _ = bsoncore.AppendDocumentEnd(doc, idx)
-
-	res, err := mongo.BuildOpMsgResponse(requestID, doc)
-	if err != nil {
-		return nil, err
-	}
-	return res.Wm, nil
-}
-
-func (c *connection) buildFilterErrorResponse(requestID int32, errMsg string) ([]byte, error) {
-	// Build error response document using Unauthorized error code
-	// This is similar to how MongoDB responds when access is denied
-	idx, doc := bsoncore.AppendDocumentStart(nil)
-	doc = bsoncore.AppendDoubleElement(doc, "ok", 0)
-	doc = bsoncore.AppendStringElement(doc, "errmsg", errMsg)
-	doc = bsoncore.AppendInt32Element(doc, "code", 13) // Unauthorized
-	doc = bsoncore.AppendStringElement(doc, "codeName", "Unauthorized")
 	doc, _ = bsoncore.AppendDocumentEnd(doc, idx)
 
 	res, err := mongo.BuildOpMsgResponse(requestID, doc)

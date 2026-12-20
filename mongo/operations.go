@@ -1196,6 +1196,32 @@ func (m *opMsg) Document() (bsoncore.Document, bool) {
 	return nil, false
 }
 
+// FilterErrorResponse returns an Unauthorized reply in the client's wire
+// format, or nil when the connection must be closed without a response.
+func FilterErrorResponse(op Operation, message string) []byte {
+	if op.Unacknowledged() {
+		return nil
+	}
+	idx, doc := bsoncore.AppendDocumentStart(nil)
+	doc = bsoncore.AppendDoubleElement(doc, "ok", 0)
+	doc = bsoncore.AppendStringElement(doc, "errmsg", message)
+	doc = bsoncore.AppendInt32Element(doc, "code", 13)
+	doc = bsoncore.AppendStringElement(doc, "codeName", "Unauthorized")
+	switch op.(type) {
+	case *opQuery, *opGetMore:
+		doc = bsoncore.AppendStringElement(doc, "$err", message)
+		doc, _ = bsoncore.AppendDocumentEnd(doc, idx)
+		reply := opReply{flags: wiremessage.QueryFailure, numReturned: 1, documents: []bsoncore.Document{doc}}
+		return reply.Encode(op.RequestID())
+	case *opMsg:
+		doc, _ = bsoncore.AppendDocumentEnd(doc, idx)
+		reply := opMsg{sections: []opMsgSection{&opMsgSectionSingle{msg: doc}}}
+		return reply.Encode(op.RequestID())
+	default:
+		return nil
+	}
+}
+
 // BuildOpMsgResponse creates an OP_MSG response message with the given document.
 func BuildOpMsgResponse(responseTo int32, doc bsoncore.Document) (*Message, error) {
 	msg := &opMsg{
