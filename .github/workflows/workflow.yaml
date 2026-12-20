@@ -75,6 +75,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      # GoOSV infers versions from go.sum. Tidy retains only historical x/net
+      # go.mod hashes, so add the selected version's checksums in this job.
+      - run: go mod download golang.org/x/net
       # Salus ships a Go toolchain that cannot parse patch releases in go.mod.
       # Use the project compiler and a compatible scanner inside the container.
       - run: CGO_ENABLED=0 go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
