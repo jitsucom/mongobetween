@@ -211,7 +211,21 @@ func (q *opQuery) Encode(responseTo int32) []byte {
 	return finishMessage(buffer, idx)
 }
 
+// Legacy command queries may wrap the command to carry a read preference.
+// Keep the wire document intact and take the database from the namespace.
+func (q *opQuery) commandBody() bsoncore.Document {
+	first, err := q.query.IndexErr(0)
+	if err == nil && (first.Key() == "$query" || first.Key() == "query") {
+		body, _ := first.Value().DocumentOK()
+		return body
+	}
+	return q.query
+}
+
 func (q *opQuery) CursorID() (cursorID int64, ok bool) {
+	if strings.HasSuffix(q.fullCollectionName, ".$cmd") {
+		return q.commandBody().Lookup("getMore").Int64OK()
+	}
 	return q.query.Lookup("getMore").Int64OK()
 }
 
@@ -223,7 +237,7 @@ func (q *opQuery) IsIsMaster() bool {
 	if q.fullCollectionName != "admin.$cmd" {
 		return false
 	}
-	return IsIsMasterDoc(q.query)
+	return IsIsMasterDoc(q.commandBody())
 }
 
 func (q *opQuery) Error() error {
@@ -236,7 +250,7 @@ func (q *opQuery) Unacknowledged() bool {
 
 func (q *opQuery) CommandAndCollection() (Command, string) {
 	if strings.HasSuffix(q.fullCollectionName, ".$cmd") {
-		return CommandAndCollection(q.query)
+		return CommandAndCollection(q.commandBody())
 	}
 	return Find, q.fullCollectionName
 }
@@ -244,7 +258,7 @@ func (q *opQuery) CommandAndCollection() (Command, string) {
 func (q *opQuery) CommandsAndCollections() []CommandCollection {
 	db, coll := splitDBCollection(q.fullCollectionName)
 	if coll == "$cmd" {
-		return commandTargets(q.query, db)
+		return commandTargets(q.commandBody(), db)
 	}
 	return []CommandCollection{{
 		Command:    Find,

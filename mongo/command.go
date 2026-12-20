@@ -142,16 +142,62 @@ func commandTargets(msg bsoncore.Document, database string) []CommandCollection 
 	if command == Create && msg.Lookup("viewOn").Data != nil {
 		return nil
 	}
-	if command == Aggregate {
-		return pipelineTargets(result, msg.Lookup("pipeline"), database, 0)
+	switch command {
+	case Aggregate, MapReduce:
+		if !uniqueKeys(msg) {
+			return nil
+		}
+		if command == Aggregate {
+			return pipelineTargets(result, msg.Lookup("pipeline"), database, 0)
+		}
+		return mapReduceTargets(result, msg.Lookup("out"), database)
 	}
-
-	// For mapReduce, check the out option
-	if command == MapReduce {
-		result = append(result, extractMapReduceOut(msg, database)...)
-	}
-
 	return result
+}
+
+// Policy-bearing documents must have an unambiguous interpretation.
+func uniqueKeys(doc bsoncore.Document) bool {
+	fields, err := doc.Elements()
+	if err != nil {
+		return false
+	}
+	seen := make(map[string]bool, len(fields))
+	for _, field := range fields {
+		key := field.Key()
+		if seen[key] {
+			return false
+		}
+		seen[key] = true
+	}
+	return true
+}
+
+// Output stages require permissions on the destination in addition to the
+// originating command. Replacements remove old data, merges update it.
+func outputTargets(result []CommandCollection, db, coll string, replace bool) []CommandCollection {
+	if db == "" || coll == "" {
+		return nil
+	}
+	change := Update
+	if replace {
+		change = Delete
+	}
+	return append(result,
+		CommandCollection{Command: Insert, Database: db, Collection: coll},
+		CommandCollection{Command: change, Database: db, Collection: coll})
+}
+
+func startsWithDocuments(pipeline bsoncore.Value) bool {
+	array, ok := pipeline.ArrayOK()
+	if !ok {
+		return false
+	}
+	first, err := array.IndexErr(0)
+	if err != nil {
+		return false
+	}
+	stage, ok := first.DocumentOK()
+	return ok && stage.Lookup("$documents").Data != nil
 }
 
 // Keep policy checks bounded even when a pipeline contains sub-pipelines.
@@ -170,11 +216,11 @@ func pipelineTargets(result []CommandCollection, pipeline bsoncore.Value, db str
 		if !ok {
 			return nil
 		}
-		first, err := stage.IndexErr(0)
-		if err != nil {
+		fields, err := stage.Elements()
+		if err != nil || len(fields) != 1 {
 			return nil
 		}
-		name, arg := first.Key(), first.Value()
+		name, arg := fields[0].Key(), fields[0].Value()
 		obj, _ := arg.DocumentOK()
 		var target bsoncore.Value
 		switch name {
@@ -182,6 +228,9 @@ func pipelineTargets(result []CommandCollection, pipeline bsoncore.Value, db str
 			target = obj.Lookup("from")
 		case "$unionWith":
 			target = arg
+			if obj != nil && obj.Lookup("coll").Data == nil {
+				target = bsoncore.Value{}
+			}
 		case "$merge":
 			target = arg
 			if obj != nil {
@@ -205,63 +254,75 @@ func pipelineTargets(result []CommandCollection, pipeline bsoncore.Value, db str
 			continue
 		}
 
+		if obj != nil && !uniqueKeys(obj) {
+			return nil
+		}
 		targetDB := db
 		coll, _ := target.StringValueOK()
 		if ns, ok := target.DocumentOK(); ok {
+			if !uniqueKeys(ns) {
+				return nil
+			}
 			coll, _ = ns.Lookup("coll").StringValueOK()
-			if otherDB, ok := ns.Lookup("db").StringValueOK(); ok {
-				targetDB = otherDB
+			if other := ns.Lookup("db"); other.Data != nil {
+				targetDB, _ = other.StringValueOK()
 			}
 		}
-		if coll == "" || targetDB == "" {
+		if name == "$out" || name == "$merge" {
+			result = outputTargets(result, targetDB, coll, name == "$out")
+			if result == nil {
+				return nil
+			}
+			continue
+		}
+
+		hasPipeline := name == "$lookup" || name == "$unionWith"
+		sub := obj.Lookup("pipeline")
+		if coll != "" && targetDB != "" {
+			result = append(result, CommandCollection{Command: Aggregate, Database: targetDB, Collection: coll})
+		} else if target.Data != nil || !hasPipeline || !startsWithDocuments(sub) {
 			return nil
 		}
-		result = append(result, CommandCollection{Command: Aggregate, Database: targetDB, Collection: coll})
-		if name == "$lookup" || name == "$unionWith" {
-			if sub := obj.Lookup("pipeline"); sub.Data != nil {
-				result = pipelineTargets(result, sub, targetDB, depth+1)
-				if result == nil {
-					return nil
-				}
+		// Literal input has no collection, but later stages may read one.
+		if hasPipeline && sub.Data != nil {
+			result = pipelineTargets(result, sub, targetDB, depth+1)
+			if result == nil {
+				return nil
 			}
 		}
 	}
 	return result
 }
 
-// extractMapReduceOut parses the out option from a mapReduce command.
-func extractMapReduceOut(msg bsoncore.Document, defaultDB string) []CommandCollection {
-	var result []CommandCollection
-
-	out := msg.Lookup("out")
-	if out.Data == nil {
-		return result
-	}
-
-	// out can be a string (collection name) or document
+func mapReduceTargets(result []CommandCollection, out bsoncore.Value, db string) []CommandCollection {
 	if coll, ok := out.StringValueOK(); ok {
-		result = append(result, CommandCollection{
-			Command:    MapReduce,
-			Database:   defaultDB,
-			Collection: coll,
-		})
-	} else if outDoc, ok := out.DocumentOK(); ok {
-		// Check for replace, merge, or reduce actions
-		for _, action := range []string{"replace", "merge", "reduce"} {
-			if coll, ok := outDoc.Lookup(action).StringValueOK(); ok {
-				db := defaultDB
-				if outDB, ok := outDoc.Lookup("db").StringValueOK(); ok {
-					db = outDB
-				}
-				result = append(result, CommandCollection{
-					Command:    MapReduce,
-					Database:   db,
-					Collection: coll,
-				})
-				break
+		return outputTargets(result, db, coll, true)
+	}
+	doc, ok := out.DocumentOK()
+	if !ok || !uniqueKeys(doc) {
+		return nil
+	}
+	var action string
+	for _, key := range []string{"inline", "replace", "merge", "reduce"} {
+		if doc.Lookup(key).Data != nil {
+			if action != "" {
+				return nil
 			}
+			action = key
 		}
 	}
-
-	return result
+	if action == "" {
+		return nil
+	}
+	if action == "inline" {
+		if !IsIsMasterValueTruthy(doc.Lookup(action)) {
+			return nil
+		}
+		return result
+	}
+	if other := doc.Lookup("db"); other.Data != nil {
+		db, _ = other.StringValueOK()
+	}
+	coll, _ := doc.Lookup(action).StringValueOK()
+	return outputTargets(result, db, coll, action == "replace")
 }

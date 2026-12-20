@@ -95,7 +95,7 @@ func handshakeResponse(op Operation, kind description.TopologyKind, version int3
 	var request bsoncore.Document
 	switch req := op.(type) {
 	case *opQuery:
-		request = req.query
+		request = req.commandBody()
 	case *opMsg:
 		request, _ = req.Document()
 	}

@@ -29,6 +29,16 @@ try {
   const row = await users.findOneAndUpdate(key, { $set: { value: 1 } },
     { upsert: true, returnDocument: 'after' });
   assert.equal(row.value, 1);
+  const literal = [{ $documents: [{ value: 42 }] }];
+  const [joined] = await users.aggregate([
+    { $lookup: { pipeline: literal, as: 'joined' } },
+  ]).toArray();
+  assert.deepEqual(joined.joined, [{ value: 42 }]);
+  const union = await users.aggregate([
+    { $unionWith: { pipeline: literal } },
+  ]).toArray();
+  assert.equal(union.length, 2);
+  assert.ok(union.some(doc => doc.value === 42));
   await users.replaceOne(key, { value: 2 });
   assert.equal((await users.findOne(key)).value, 2);
   assert.equal((await users.deleteOne(key)).deletedCount, 1);

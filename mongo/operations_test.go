@@ -263,3 +263,27 @@ func TestFilterErrorResponse(t *testing.T) {
 		assert.Nil(t, FilterErrorResponse(op, "denied"))
 	}
 }
+
+func TestWrappedQueryCommand(t *testing.T) {
+	for _, key := range []string{"$query", "query"} {
+		t.Run(key, func(t *testing.T) {
+			raw, err := bson.Marshal(bson.D{
+				{Key: key, Value: bson.D{{Key: "count", Value: "users"}, {Key: "$db", Value: "ignored"}}},
+				{Key: "$readPreference", Value: bson.M{"mode": "nearest"}},
+			})
+			assert.NoError(t, err)
+			op := &opQuery{fullCollectionName: "test.$cmd", query: raw}
+			command, coll := op.CommandAndCollection()
+			assert.Equal(t, Count, command)
+			assert.Equal(t, "users", coll)
+			assert.Equal(t, []CommandCollection{{Command: Count, Database: "test", Collection: "users"}}, op.CommandsAndCollections())
+			pref, ok := op.ReadPref()
+			assert.True(t, ok)
+			if ok {
+				assert.Equal(t, "nearest", pref.Mode().String())
+			}
+			op.fullCollectionName = "test.users"
+			assert.Equal(t, Find, op.CommandsAndCollections()[0].Command)
+		})
+	}
+}

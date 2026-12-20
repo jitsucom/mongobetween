@@ -133,11 +133,10 @@ func (c *connection) handleMessage() (err error) {
 		}
 	}
 
-	// Apply operation/database/collection filters early, before routing
-	// Use CommandsAndCollections to handle multi-collection operations (e.g., aggregate with $lookup)
-	if c.filter != nil && !isMaster {
-		cmdColls := op.CommandsAndCollections()
-		if filterErr := c.filter.CheckAll(cmdColls); filterErr != nil {
+	// Use one configuration snapshot for policy and routing.
+	dynamic := c.dynamic.ForAddress(c.address)
+	if !isMaster && (dynamic.DisableWrites || !c.filter.IsEmpty()) {
+		if filterErr := c.filter.checkTargets(op.CommandsAndCollections(), dynamic.DisableWrites); filterErr != nil {
 			c.log.Warn("Operation filtered", zap.Error(filterErr), zap.String("command", string(command)), zap.String("collection", collection))
 			errRes := mongo.FilterErrorResponse(op, filterErr.Error())
 			if errRes == nil {
@@ -155,7 +154,7 @@ func (c *connection) handleMessage() (err error) {
 		Op: op,
 	}
 	var res *mongo.Message
-	if res, err = c.roundTrip(req, isMaster, command, metrics.Tags()); err != nil {
+	if res, err = c.roundTrip(req, isMaster, dynamic, metrics.Tags()); err != nil {
 		return
 	}
 
@@ -362,14 +361,7 @@ func (c *connection) readWireMessage() ([]byte, error) {
 	return buffer, nil
 }
 
-func (c *connection) roundTrip(msg *mongo.Message, isMaster bool, command mongo.Command, tags []string) (*mongo.Message, error) {
-	dynamic := c.dynamic.ForAddress(c.address)
-	if dynamic.DisableWrites {
-		if mongo.IsWrite(command) {
-			return nil, fmt.Errorf("writes are disabled for address: %s", c.address)
-		}
-	}
-
+func (c *connection) roundTrip(msg *mongo.Message, isMaster bool, dynamic DynamicCluster, tags []string) (*mongo.Message, error) {
 	redirectTo := dynamic.RedirectTo
 	if redirectTo == "" {
 		redirectTo = c.address
