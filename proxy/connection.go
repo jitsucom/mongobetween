@@ -25,19 +25,17 @@ type connection struct {
 	log    *zap.Logger
 	statsd *statsd.Client
 
-	address string
-	conn    net.Conn
-	kill    chan interface{}
-	buffer  []byte
+	conn   net.Conn
+	kill   chan interface{}
+	buffer []byte
 
-	mongoLookup MongoLookup
-	dynamic     *Dynamic
-	filter      *Filter
-	auth        *AuthConfig
-	authState   *AuthState
+	upstream  *mongo.Mongo
+	filter    *Filter
+	auth      *AuthConfig
+	authState *AuthState
 }
 
-func handleConnection(log *zap.Logger, sd *statsd.Client, address string, conn net.Conn, mongoLookup MongoLookup, dynamic *Dynamic, filter *Filter, auth *AuthConfig, kill chan interface{}) {
+func handleConnection(log *zap.Logger, sd *statsd.Client, conn net.Conn, upstream *mongo.Mongo, filter *Filter, auth *AuthConfig, kill chan interface{}) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Error("Connection crashed", zap.String("panic", fmt.Sprintf("%v", r)), zap.String("stack", string(debug.Stack())))
@@ -48,15 +46,13 @@ func handleConnection(log *zap.Logger, sd *statsd.Client, address string, conn n
 		log:    log,
 		statsd: sd,
 
-		address: address,
-		conn:    conn,
-		kill:    kill,
+		conn: conn,
+		kill: kill,
 
-		mongoLookup: mongoLookup,
-		dynamic:     dynamic,
-		filter:      filter,
-		auth:        auth,
-		authState:   NewAuthState(),
+		upstream:  upstream,
+		filter:    filter,
+		auth:      auth,
+		authState: NewAuthState(),
 	}
 	c.processMessages()
 }
@@ -133,10 +129,8 @@ func (c *connection) handleMessage() (err error) {
 		}
 	}
 
-	// Use one configuration snapshot for policy and routing.
-	dynamic := c.dynamic.ForAddress(c.address)
-	if !isMaster && (dynamic.DisableWrites || !c.filter.IsEmpty()) {
-		if filterErr := c.filter.checkTargets(op.CommandsAndCollections(), dynamic.DisableWrites); filterErr != nil {
+	if !isMaster && !c.filter.IsEmpty() {
+		if filterErr := c.filter.CheckAll(op.CommandsAndCollections()); filterErr != nil {
 			c.log.Warn("Operation filtered", zap.Error(filterErr), zap.String("command", string(command)), zap.String("collection", collection))
 			errRes := mongo.FilterErrorResponse(op, filterErr.Error())
 			if errRes == nil {
@@ -154,7 +148,7 @@ func (c *connection) handleMessage() (err error) {
 		Op: op,
 	}
 	var res *mongo.Message
-	if res, err = c.roundTrip(req, isMaster, dynamic, metrics.Tags()); err != nil {
+	if res, err = c.roundTrip(req, isMaster, metrics.Tags()); err != nil {
 		return
 	}
 
@@ -361,21 +355,12 @@ func (c *connection) readWireMessage() ([]byte, error) {
 	return buffer, nil
 }
 
-func (c *connection) roundTrip(msg *mongo.Message, isMaster bool, dynamic DynamicCluster, tags []string) (*mongo.Message, error) {
-	redirectTo := dynamic.RedirectTo
-	if redirectTo == "" {
-		redirectTo = c.address
-	}
-	client := c.mongoLookup(redirectTo)
-	if client == nil {
-		return nil, fmt.Errorf("mongo client not found for address: %s", c.address)
-	}
-
+func (c *connection) roundTrip(msg *mongo.Message, isMaster bool, tags []string) (*mongo.Message, error) {
 	if isMaster {
 		requestID := msg.Op.RequestID()
 		c.log.Debug("Non-proxied ismaster response", zap.Int32("request_id", requestID))
-		return client.HandshakeResponse(msg.Op, c.auth != nil && c.auth.Enabled)
+		return c.upstream.HandshakeResponse(msg.Op, c.auth != nil && c.auth.Enabled)
 	}
 
-	return client.RoundTrip(msg, tags)
+	return c.upstream.RoundTrip(msg, tags)
 }

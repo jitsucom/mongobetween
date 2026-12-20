@@ -168,13 +168,12 @@ func TestSensitiveFlagDefaultsAndEmptyPolicy(t *testing.T) {
 	t.Setenv("MONGOBETWEEN_ADDRESSES", "127.0.0.1:27020=mongodb://localhost:27017")
 	t.Setenv("MONGOBETWEEN_PASSWORD", "private-test-value")
 	t.Setenv("MONGOBETWEEN_PROXY_AUTH", "invalid-test-credential")
-	t.Setenv("MONGOBETWEEN_DYNAMIC", "private-test-url")
 	os.Args = []string{"mongobetween"}
 	resetFlags()
 	_, err := parseFlags()
 	assert.Error(t, err)
 	assert.NotContains(t, err.Error(), "invalid-test-credential")
-	for _, name := range []string{"password", "proxy-auth", "dynamic"} {
+	for _, name := range []string{"password", "proxy-auth"} {
 		assert.Empty(t, flag.Lookup(name).DefValue)
 	}
 
@@ -193,4 +192,16 @@ func TestSensitiveFlagDefaultsAndEmptyPolicy(t *testing.T) {
 		_, err = parseFlags()
 		assert.Error(t, err, args[0])
 	}
+}
+
+func TestRemovedDynamicConfigFailsStartup(t *testing.T) {
+	oldArgs, oldFlags := os.Args, flag.CommandLine
+	t.Cleanup(func() { os.Args, flag.CommandLine = oldArgs, oldFlags })
+	t.Setenv("MONGOBETWEEN_DYNAMIC", "private-test-url")
+	os.Args = []string{"mongobetween", ":27020=mongodb://localhost:27017"}
+	resetFlags()
+	_, err := parseFlags()
+	assert.ErrorContains(t, err, "MONGOBETWEEN_DYNAMIC is no longer supported")
+	assert.NotContains(t, err.Error(), "private-test-url")
+	assert.Nil(t, flag.Lookup("dynamic"))
 }

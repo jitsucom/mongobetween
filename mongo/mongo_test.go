@@ -97,14 +97,7 @@ func TestRoundTripProcessError(t *testing.T) {
 
 	upstream, err := mongo.Connect(zap.L(), sd, options.Client().ApplyURI(uri), false)
 	assert.Nil(t, err)
-	lookup := func(address string) *mongo.Mongo {
-		return upstream
-	}
-
-	dynamic, err := proxy.NewDynamic("", zap.L())
-	assert.Nil(t, err)
-
-	p, err := proxy.NewProxy(zap.L(), sd, "label", "tcp4", ":27023", false, lookup, dynamic, nil, nil)
+	p, err := proxy.NewProxy(zap.L(), sd, "label", "tcp4", ":27023", false, upstream, nil, nil)
 	assert.Nil(t, err)
 
 	go func() {

@@ -46,14 +46,6 @@ const (
 	SaslContinue      Command = "saslContinue"
 )
 
-func IsWrite(command Command) bool {
-	switch command {
-	case CommitTransaction, Create, CreateIndexes, Delete, Drop, DropIndexes, DropDatabase, FindAndModify, Insert, Update:
-		return true
-	}
-	return false
-}
-
 // The first BSON element names the command. Other keys are arguments and
 // cannot establish the operation or target of a request.
 func CommandAndCollection(msg bsoncore.Document) (Command, string) {

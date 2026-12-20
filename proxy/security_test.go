@@ -92,17 +92,16 @@ func TestOutputPermissions(t *testing.T) {
 			require.Error(t, NewFilter(nil, []string{tc.change}, nil, nil, nil, nil).CheckAll(targets))
 			require.Error(t, NewFilter(nil, []string{"insert"}, nil, nil, nil, nil).CheckAll(targets))
 			require.Error(t, NewFilter(nil, nil, nil, nil, scope[:1], nil).CheckAll(targets))
-			require.Error(t, (*Filter)(nil).checkTargets(targets, true))
 		})
 	}
 	inline := policyTargets(t, "mapReduce", "out", bson.M{"inline": 1})
-	require.NoError(t, (*Filter)(nil).checkTargets(inline, true))
+	require.NoError(t, NewFilter([]string{"mapReduce"}, nil, nil, nil, nil, nil).CheckAll(inline))
 	other := policyTargets(t, "mapReduce", "out", bson.M{"replace": "archive", "db": "other"})
 	require.Error(t, NewFilter(nil, nil, []string{"test"}, nil, nil, nil).CheckAll(other))
 	for _, out := range []any{"", bson.M{}, bson.M{"merge": false}, bson.M{"inline": 1, "reduce": "archive"}, bson.M{"replace": "a", "merge": "b"}} {
 		targets := policyTargets(t, "mapReduce", "out", out)
 		require.Empty(t, targets)
-		require.Error(t, (*Filter)(nil).checkTargets(targets, true))
+		require.Error(t, NewFilter([]string{"mapReduce"}, nil, nil, nil, nil, nil).CheckAll(targets))
 	}
 }
 
@@ -115,7 +114,7 @@ func TestLiteralPipelineInput(t *testing.T) {
 			if stage == "$lookup" {
 				args["as"] = "joined"
 			}
-			return filter.checkTargets(policyTargets(t, "aggregate", "pipeline", bson.A{bson.M{stage: args}}), true)
+			return filter.CheckAll(policyTargets(t, "aggregate", "pipeline", bson.A{bson.M{stage: args}}))
 		}
 		require.NoError(t, check(input))
 		require.Error(t, check(bson.A{}))
