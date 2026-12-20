@@ -3,6 +3,7 @@ package proxy
 import (
 	"fmt"
 	"net"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -124,7 +125,10 @@ func (p *Proxy) listen() error {
 	if strings.Contains(p.network, "unix") {
 		oldUmask := syscall.Umask(0)
 		defer syscall.Umask(oldUmask)
-		if p.unlink {
+		// Linux abstract Unix sockets have no filesystem entry to unlink.
+		abstract := (runtime.GOOS == "linux" || runtime.GOOS == "android") &&
+			(strings.HasPrefix(p.address, "@") || strings.HasPrefix(p.address, "\x00"))
+		if p.unlink && !abstract {
 			if err := syscall.Unlink(p.address); err != nil && err != syscall.ENOENT {
 				return fmt.Errorf("cannot unlink Unix socket %q (check socket ownership and directory permissions): %w", p.address, err)
 			}
