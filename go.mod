@@ -129,3 +129,7 @@ require (
 	google.golang.org/grpc v1.84.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
+
+// x/tools v0.1.12 pulls in this go.mod via x/text v0.3.8 (GO-2026-5320).
+// Only replace that metadata dependency so newer selections remain untouched.
+replace github.com/yuin/goldmark v1.4.13 => github.com/yuin/goldmark v1.7.17
