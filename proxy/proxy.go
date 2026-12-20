@@ -19,8 +19,9 @@ import (
 const restartSleep = 1 * time.Second
 
 type Proxy struct {
-	log    *zap.Logger
-	statsd *statsd.Client
+	log        *zap.Logger
+	statsd     *statsd.Client
+	ownsStatsd bool
 
 	network string
 	address string
@@ -51,8 +52,9 @@ func NewProxy(log *zap.Logger, sd *statsd.Client, label, network, address string
 		log.Info("Proxy authentication enabled", zap.Int("users", len(auth.Users)))
 	}
 	return &Proxy{
-		log:    log,
-		statsd: sd,
+		log:        log,
+		statsd:     sd,
+		ownsStatsd: label != "" && sd != nil,
 
 		network: network,
 		address: address,
@@ -65,6 +67,17 @@ func NewProxy(log *zap.Logger, sd *statsd.Client, label, network, address string
 		quit: make(chan interface{}),
 		kill: make(chan interface{}),
 	}, nil
+}
+
+// Close releases a proxy's dedicated upstream and tagged StatsD client.
+// Call only before Run or after it returns. The shared StatsD client belongs to Config.
+func (p *Proxy) Close() {
+	p.upstream.Close()
+	if p.ownsStatsd {
+		if err := p.statsd.Close(); err != nil {
+			p.log.Warn("Failed to close listener StatsD client", zap.Error(err))
+		}
+	}
 }
 
 func (p *Proxy) Run() error {
@@ -112,7 +125,9 @@ func (p *Proxy) listen() error {
 		oldUmask := syscall.Umask(0)
 		defer syscall.Umask(oldUmask)
 		if p.unlink {
-			_ = syscall.Unlink(p.address)
+			if err := syscall.Unlink(p.address); err != nil && err != syscall.ENOENT {
+				return fmt.Errorf("cannot unlink Unix socket %q (check socket ownership and directory permissions): %w", p.address, err)
+			}
 		}
 	}
 

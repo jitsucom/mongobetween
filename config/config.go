@@ -73,19 +73,35 @@ func (c *Config) Statsd() *statsd.Client {
 	return c.statsd
 }
 
-func (c *Config) Proxies(log *zap.Logger) (proxies []*proxy.Proxy, err error) {
+func (c *Config) Proxies(log *zap.Logger) ([]*proxy.Proxy, error) {
+	// Validate every upstream before allocating any per-listener StatsD clients.
+	upstreams := make([]*mongo.Mongo, 0, len(c.clients))
 	for _, client := range c.clients {
 		m, err := mongo.Connect(log, c.statsd, client.opts, c.ping)
 		if err != nil {
+			for _, upstream := range upstreams {
+				upstream.Close()
+			}
 			return nil, err
 		}
-		p, err := proxy.NewProxy(log, c.statsd, client.label, c.network, client.address, c.unlink, m, c.filter, c.auth)
+		upstreams = append(upstreams, m)
+	}
+
+	proxies := make([]*proxy.Proxy, 0, len(c.clients))
+	for i, client := range c.clients {
+		p, err := proxy.NewProxy(log, c.statsd, client.label, c.network, client.address, c.unlink, upstreams[i], c.filter, c.auth)
 		if err != nil {
+			for _, built := range proxies {
+				built.Close()
+			}
+			for _, upstream := range upstreams[i:] {
+				upstream.Close()
+			}
 			return nil, err
 		}
 		proxies = append(proxies, p)
 	}
-	return
+	return proxies, nil
 }
 
 func validNetwork(network string) bool {

@@ -20,6 +20,7 @@ package lruttl
 
 import (
 	"container/list"
+	"context"
 	"sync"
 	"time"
 )
@@ -37,6 +38,7 @@ type Cache struct {
 	ll         *list.List
 	cache      map[interface{}]*list.Element
 	mu         sync.RWMutex
+	stop       context.CancelFunc
 }
 
 // New creates a new Cache.
@@ -50,7 +52,9 @@ func New(maxEntries int, expiry time.Duration) *Cache {
 		cache:      make(map[interface{}]*list.Element),
 	}
 	if expiry != 0 {
-		go c.expireLoop()
+		ctx, cancel := context.WithCancel(context.Background())
+		c.stop = cancel
+		go c.expireLoop(ctx)
 	}
 	return &c
 }
@@ -135,9 +139,22 @@ func (c *Cache) Clear() {
 
 // background TTL of records
 
-func (c *Cache) expireLoop() {
+// Stop ends background expiration. It is safe to call more than once.
+func (c *Cache) Stop() {
+	if c.stop != nil {
+		c.stop()
+	}
+}
+
+func (c *Cache) expireLoop(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
 	for {
-		time.Sleep(1 * time.Second)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 		if c.oldestExpired() {
 			for c.removeOldestExpired() {
 			}

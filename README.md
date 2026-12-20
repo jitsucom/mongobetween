@@ -85,6 +85,10 @@ The `label` query parameter in the connection URI is used to any tag statsd metr
 
 Each listener now connects to the upstream in its `address=uri` pair. Before upgrading, move any redirects into these addresses and enforce read-only access with database credentials or a static operation allowlist. The proxy no longer polls for configuration. Startup rejects the removed `-dynamic` option and any nonempty `MONGOBETWEEN_DYNAMIC` setting.
 
+### Upgrading Unix socket listeners
+
+When upgrading a Unix socket listener from a root-run image, stop the old listener and verify that no process uses its socket. Have the previous owner or an administrator remove any stale socket before starting the new image. In a sticky directory such as a shared `/tmp`, UID 65532 cannot remove a root-owned socket even with `-unlink`. A dedicated directory owned by UID 65532 avoids this problem.
+
 ### Environment Variables
 
 All command-line options can be configured using environment variables. There are two ways to use environment variables:
