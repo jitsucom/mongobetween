@@ -2,7 +2,7 @@ name: AI Review
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
   push:
     branches: [master]
   workflow_dispatch:
@@ -11,13 +11,45 @@ on:
         description: PR number to review (leave blank to review a commit)
         required: false
       commit_sha:
-        description: Commit SHA to review (leave blank when using PR number)
+        description: Full commit SHA on master (leave blank when using PR number)
         required: false
 
 jobs:
+  # A manual dispatch has access to secrets even when its target is a fork.
+  check-dispatch:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Require a same-repository PR or a commit on master
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr_number }}
+          SHA: ${{ inputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          reject() { echo "::error::$1" >&2; exit 1; }
+          if [[ -n "$PR" ]]; then
+            [[ "$PR" =~ ^[1-9][0-9]*$ && -z "$SHA" ]] || reject "Provide only a positive PR number"
+            head_repo=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.head.repo.full_name')
+            [[ "$head_repo" == "$GITHUB_REPOSITORY" ]] || reject "Fork PRs cannot be reviewed"
+          else
+            [[ "$SHA" =~ ^[0-9a-fA-F]{40}$ ]] || reject "Provide a full commit SHA"
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/master...$SHA" --jq '.status')
+            [[ "$status" == identical || "$status" == behind ]] || reject "Commit must be on master"
+          fi
+
   ai-review:
-    # GitHub withholds review credentials from fork pull requests.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: check-dispatch
+    if: |
+      !cancelled() && (
+        github.event_name == 'push' ||
+        (github.event_name == 'workflow_dispatch' && needs.check-dispatch.result == 'success') ||
+        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+          (github.event.action != 'edited' || github.event.changes.base.ref.from != ''))
+      )
     permissions:
       contents: write # Commit comments only. The analysis job runs read-only.
       pull-requests: read # The GitHub App posts PR reviews.
