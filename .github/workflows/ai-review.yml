@@ -2,7 +2,7 @@ name: AI Review
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, edited, ready_for_review]
+    types: [opened, reopened, synchronize, ready_for_review]
   push:
     branches: [master]
   workflow_dispatch:
@@ -16,9 +16,17 @@ on:
 
 jobs:
   ai-review:
-    uses: jitsucom/github-workflows/.github/workflows/ai-review.yml@1.28.20260529
-    secrets: inherit
+    permissions:
+      contents: write # Commit comments only. The analysis job runs read-only.
+      pull-requests: read # The GitHub App posts PR reviews.
+    uses: jitsucom/github-workflows/.github/workflows/ai-review.yml@78efafc74adfb6756f84406e82eec8978c65931d # Codex 0.170.0
+    secrets:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      AI_CODE_REVIEW_APP_ID: ${{ secrets.AI_CODE_REVIEW_APP_ID }}
+      AI_CODE_REVIEW_PRIVATE_KEY: ${{ secrets.AI_CODE_REVIEW_PRIVATE_KEY }}
     with:
+      review_model: gpt-6.2-sol
+      review_effort: high
       review_instructions: >-
         Focus on concurrency safety, connection and resource handling, and MongoDB wire-protocol correctness. Skip style nitpicks.
       pr_number: ${{ inputs.pr_number }}
