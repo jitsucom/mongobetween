@@ -66,7 +66,21 @@ jobs:
 
   salus:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # Salus ships a Go toolchain that cannot parse patch releases in go.mod.
+      # Use the project compiler and a compatible scanner inside the container.
+      - run: CGO_ENABLED=0 go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
       - run: |
-          sudo docker run -t -v $(pwd):/home/repo coinbase/salus
+          docker run --rm -t \
+            -v "$PWD:/home/repo" \
+            -v "$(go env GOROOT):/usr/local/go:ro" \
+            -v "$(go env GOPATH)/bin/gosec:/usr/local/bin/gosec:ro" \
+            coinbase/salus
