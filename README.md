@@ -40,8 +40,6 @@ Usage: mongobetween [OPTIONS] address1=uri1 [address2=uri2] ...
     	Unlink existing unix sockets before listening
   -username string
     	MongoDB username
-  -dynamic string
-    	File or URL to query for dynamic configuration
   -enable-sdam-metrics
         Enable SDAM(Server Discovery And Monitoring) metrics
   -enable-sdam-logging
@@ -83,27 +81,9 @@ mongobetween -network unix \
 
 The `label` query parameter in the connection URI is used to any tag statsd metrics or logs for that connection.
 
-### Dynamic configuration
+### Upgrading from dynamic configuration
 
-Passing a file or URL as the `-dynamic` argument will allow somewhat dynamic configuration of `mongobetween`. Example supported file format:
-```json
-{
-  "Clusters": {
-    ":12345": {
-      "DisableWrites": true,
-      "RedirectTo": ""
-    },
-    "/var/tmp/cluster1.sock": {
-      "DisableWrites": false,
-      "RedirectTo": "/var/tmp/cluster2.sock"
-    }
-  }
-}
-```
-
-This will disable writes to the proxy served from address `:12345`, and redirect any traffic sent to `/var/tmp/cluster1.sock` to the proxy running on `/var/tmp/cluster2.sock`. This is useful for minimal-downtime migrations between clusters.
-
-A dynamic configuration must contain a nonempty `Clusters` map. Invalid reloads, including unknown fields, leave the last valid configuration in effect. To clear a restriction, explicitly set `DisableWrites` to false or `RedirectTo` to an empty string for the address.
+Each listener now connects to the upstream in its `address=uri` pair. Before upgrading, move any redirects into these addresses and enforce read-only access with database credentials or a static operation allowlist. The proxy no longer polls for configuration. Startup rejects the removed `-dynamic` option and any nonempty `MONGOBETWEEN_DYNAMIC` setting.
 
 ### Environment Variables
 
@@ -123,7 +103,6 @@ Set environment variables with the `MONGOBETWEEN_` prefix. Flag names are conver
 | `-unlink` | `MONGOBETWEEN_UNLINK` |
 | `-ping` | `MONGOBETWEEN_PING` |
 | `-pretty` | `MONGOBETWEEN_PRETTY` |
-| `-dynamic` | `MONGOBETWEEN_DYNAMIC` |
 | `-enable-sdam-metrics` | `MONGOBETWEEN_ENABLE_SDAM_METRICS` |
 | `-enable-sdam-logging` | `MONGOBETWEEN_ENABLE_SDAM_LOGGING` |
 | `-allowed-operations` | `MONGOBETWEEN_ALLOWED_OPERATIONS` |
@@ -189,7 +168,7 @@ mongobetween -denied-operations "drop,dropDatabase,delete" \
 
 Supported operations include: `find`, `insert`, `update`, `delete`, `aggregate`, `count`, `distinct`, `findAndModify`, `mapReduce`, `createIndexes`, `dropIndexes`, `drop`, `dropDatabase`, `listCollections`, `listIndexes`, `listDatabases`, `getMore`, and more.
 
-An operation allowlist must include the requested command and any permissions needed for output collections. Replacing a collection requires `insert` and `delete`. Merging results requires `insert` and `update`. Output collections also follow database and collection filters. The dynamic `DisableWrites` setting blocks both forms of output.
+An operation allowlist must include the requested command and any permissions needed for output collections. Replacing a collection requires `insert` and `delete`. Merging results requires `insert` and `update`. Output collections also follow database and collection filters.
 
 Driver session and transaction controls on `admin` do not require adding `admin` to the database allowlist. Operation filters and explicit database denials still apply.
 

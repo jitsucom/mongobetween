@@ -3,7 +3,6 @@ package proxy
 import (
 	"context"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
@@ -53,17 +52,6 @@ func setupMongoContainer(t *testing.T, ctx context.Context) *mongoContainer {
 	}
 }
 
-// setupMongoContainers starts multiple MongoDB containers
-func setupMongoContainers(t *testing.T, ctx context.Context, count int) []*mongoContainer {
-	t.Helper()
-
-	containers := make([]*mongoContainer, count)
-	for i := 0; i < count; i++ {
-		containers[i] = setupMongoContainer(t, ctx)
-	}
-	return containers
-}
-
 // cleanupContainers terminates all containers
 func cleanupContainers(t *testing.T, ctx context.Context, containers []*mongoContainer) {
 	for _, c := range containers {
@@ -91,6 +79,11 @@ func TestProxy(t *testing.T) {
 	}()
 
 	client := setupClient(t, "localhost", proxyPort)
+	// An unfiltered listener must pass through commands outside the
+	// static policy classifier.
+	for _, name := range []string{"buildInfo", "serverStatus", "connectionStatus"} {
+		assert.NoError(t, client.Database("admin").RunCommand(ctx, bson.D{{Key: name, Value: 1}}).Err(), name)
+	}
 	collection := client.Database("test").Collection("test_proxy")
 	_, err := collection.DeleteMany(ctx, bson.D{{}})
 	assert.Nil(t, err)
@@ -189,129 +182,10 @@ func TestProxyUnacknowledgedWrites(t *testing.T) {
 	assert.Equal(t, int64(2), count)
 }
 
-func TestProxyWithDynamicConfig(t *testing.T) {
-	// Start 3 MongoDB containers
-	containers := setupMongoContainers(t, ctx, 3)
-	defer cleanupContainers(t, ctx, containers)
-
-	collection := "test_proxy_with_dynamic_config"
-
-	json := fmt.Sprintf(`{
-	  "Clusters": {
-		":%d": {
-		  "DisableWrites": true,
-		  "RedirectTo": ""
-		},
-		":%d": {
-		  "DisableWrites": false,
-		  "RedirectTo": ":%d"
-		},
-		":%d": {
-		  "DisableWrites": false,
-		  "RedirectTo": ""
-		}
-	  }
-	}`, proxyPort, proxyPort+1, proxyPort+2, proxyPort+2)
-	f, err := os.CreateTemp("", "*.json")
-	assert.Nil(t, err)
-	defer func() {
-		_ = os.Remove(f.Name())
-	}()
-	_, err = f.Write([]byte(json))
-	assert.Nil(t, err)
-	err = f.Close()
-	assert.Nil(t, err)
-
-	d, err := NewDynamic(f.Name(), zap.L())
-	assert.Nil(t, err)
-
-	// Create proxies with the containers
-	proxies := setupProxiesWithContainers(t, d, proxyPort, containers)
-	defer func() {
-		for _, p := range proxies {
-			p.Shutdown()
-		}
-	}()
-	for _, p := range proxies {
-		proxy := p
-		go func() {
-			err := proxy.Run()
-			assert.Nil(t, err)
-		}()
-	}
-
-	clients := []*mongo.Client{setupClient(t, "localhost", proxyPort), setupClient(t, "localhost", proxyPort+1), setupClient(t, "localhost", proxyPort+2)}
-	defer func() {
-		for _, client := range clients {
-			err := client.Disconnect(ctx)
-			assert.Nil(t, err)
-		}
-	}()
-
-	// Connect directly to the upstream containers
-	var upstreamClients []*mongo.Client
-	for _, c := range containers {
-		client, err := mongo.Connect(options.Client().ApplyURI(c.uri))
-		assert.Nil(t, err)
-		upstreamClients = append(upstreamClients, client)
-	}
-	defer func() {
-		for _, client := range upstreamClients {
-			err := client.Disconnect(ctx)
-			assert.Nil(t, err)
-		}
-	}()
-
-	for _, client := range upstreamClients {
-		coll := client.Database("test").Collection(collection)
-		_, err := coll.DeleteMany(ctx, bson.D{{}})
-		assert.Nil(t, err)
-	}
-
-	ash := Trainer{"Ash", 10, "Pallet Town"}
-	misty := Trainer{"Misty", 10, "Cerulean City"}
-	brock := Trainer{"Brock", 15, "Pewter City"}
-
-	// expect write error
-	_, err = clients[0].Database("test").Collection(collection).InsertOne(ctx, ash)
-	assert.Error(t, err, "socket was unexpectedly closed")
-
-	_, err = clients[1].Database("test").Collection(collection).InsertMany(ctx, []interface{}{misty, brock})
-	assert.Nil(t, err)
-
-	count, err := clients[0].Database("test").Collection(collection).CountDocuments(ctx, bson.D{})
-	assert.Nil(t, err)
-	assert.Equal(t, int64(0), count)
-
-	count, err = clients[1].Database("test").Collection(collection).CountDocuments(ctx, bson.D{})
-	assert.Nil(t, err)
-	assert.Equal(t, int64(2), count)
-
-	count, err = clients[2].Database("test").Collection(collection).CountDocuments(ctx, bson.D{})
-	assert.Nil(t, err)
-	assert.Equal(t, int64(2), count)
-
-	// check upstreams for expected counts
-	count, err = upstreamClients[0].Database("test").Collection(collection).CountDocuments(ctx, bson.D{})
-	assert.Nil(t, err)
-	assert.Equal(t, int64(0), count)
-
-	count, err = upstreamClients[1].Database("test").Collection(collection).CountDocuments(ctx, bson.D{})
-	assert.Nil(t, err)
-	assert.Equal(t, int64(0), count)
-
-	count, err = upstreamClients[2].Database("test").Collection(collection).CountDocuments(ctx, bson.D{})
-	assert.Nil(t, err)
-	assert.Equal(t, int64(2), count)
-}
-
 func setupProxyWithURI(t *testing.T, uri string) *Proxy {
 	t.Helper()
 
 	sd, err := statsd.New("localhost:8125")
-	assert.Nil(t, err)
-
-	dynamic, err := NewDynamic("", zap.L())
 	assert.Nil(t, err)
 
 	address := fmt.Sprintf(":%d", proxyPort)
@@ -319,43 +193,10 @@ func setupProxyWithURI(t *testing.T, uri string) *Proxy {
 	upstream, err := mongob.Connect(zap.L(), sd, options.Client().ApplyURI(uri), false)
 	assert.Nil(t, err)
 
-	lookup := func(addr string) *mongob.Mongo {
-		return upstream
-	}
-
-	proxy, err := NewProxy(zap.L(), sd, "label", "tcp4", address, false, lookup, dynamic, nil, nil)
+	proxy, err := NewProxy(zap.L(), sd, "label", "tcp4", address, false, upstream, nil, nil)
 	assert.Nil(t, err)
 
 	return proxy
-}
-
-func setupProxiesWithContainers(t *testing.T, d *Dynamic, startPort int, containers []*mongoContainer) []*Proxy {
-	t.Helper()
-
-	sd, err := statsd.New("localhost:8125")
-	assert.Nil(t, err)
-
-	upstreams := make(map[string]*mongob.Mongo)
-	lookup := func(address string) *mongob.Mongo {
-		return upstreams[address]
-	}
-
-	var proxies []*Proxy
-	for i, c := range containers {
-		port := startPort + i
-		address := fmt.Sprintf(":%d", port)
-
-		upstream, err := mongob.Connect(zap.L(), sd, options.Client().ApplyURI(c.uri), false)
-		assert.Nil(t, err)
-		upstreams[address] = upstream
-
-		proxy, err := NewProxy(zap.L(), sd, "label", "tcp4", address, false, lookup, d, nil, nil)
-		assert.Nil(t, err)
-
-		proxies = append(proxies, proxy)
-	}
-
-	return proxies
 }
 
 func setupClient(t *testing.T, host string, port int, clientOpts ...*options.ClientOptions) *mongo.Client {
@@ -405,19 +246,12 @@ func setupProxyWithFilter(t *testing.T, uri string, port int, filter *Filter) *P
 	sd, err := statsd.New("localhost:8125")
 	require.NoError(t, err)
 
-	dynamic, err := NewDynamic("", zap.L())
-	require.NoError(t, err)
-
 	address := fmt.Sprintf(":%d", port)
 
 	upstream, err := mongob.Connect(zap.L(), sd, options.Client().ApplyURI(uri), false)
 	require.NoError(t, err)
 
-	lookup := func(addr string) *mongob.Mongo {
-		return upstream
-	}
-
-	proxy, err := NewProxy(zap.L(), sd, "label", "tcp4", address, false, lookup, dynamic, filter, nil)
+	proxy, err := NewProxy(zap.L(), sd, "label", "tcp4", address, false, upstream, filter, nil)
 	require.NoError(t, err)
 
 	return proxy
@@ -430,19 +264,12 @@ func setupProxyWithAuth(t *testing.T, uri string, port int, auth *AuthConfig) *P
 	sd, err := statsd.New("localhost:8125")
 	require.NoError(t, err)
 
-	dynamic, err := NewDynamic("", zap.L())
-	require.NoError(t, err)
-
 	address := fmt.Sprintf(":%d", port)
 
 	upstream, err := mongob.Connect(zap.L(), sd, options.Client().ApplyURI(uri), false)
 	require.NoError(t, err)
 
-	lookup := func(addr string) *mongob.Mongo {
-		return upstream
-	}
-
-	proxy, err := NewProxy(zap.L(), sd, "label", "tcp4", address, false, lookup, dynamic, nil, auth)
+	proxy, err := NewProxy(zap.L(), sd, "label", "tcp4", address, false, upstream, nil, auth)
 	require.NoError(t, err)
 
 	return proxy

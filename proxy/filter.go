@@ -136,12 +136,7 @@ func (f *Filter) Check(command mongo.Command, collection string) error {
 // This properly handles commands that reference multiple collections (like aggregate with $lookup).
 // Returns nil if all are allowed, or an error describing why the operation was denied.
 func (f *Filter) CheckAll(cmdColls []mongo.CommandCollection) error {
-	return f.checkTargets(cmdColls, false)
-}
-
-func (f *Filter) checkTargets(cmdColls []mongo.CommandCollection, disableWrites bool) error {
-	empty := f.IsEmpty()
-	if empty && !disableWrites {
+	if f.IsEmpty() {
 		return nil
 	}
 	if len(cmdColls) == 0 {
@@ -151,16 +146,10 @@ func (f *Filter) checkTargets(cmdColls []mongo.CommandCollection, disableWrites 
 		if cc.Command == mongo.Unknown || cc.Database == "" {
 			return fmt.Errorf("missing operation or database under configured filters")
 		}
-		if disableWrites && mongo.IsWrite(cc.Command) {
-			return fmt.Errorf("writes are disabled")
-		}
 		switch cc.Command {
 		case mongo.Hello, mongo.IsMaster, mongo.Ismaster:
 			// Valid handshakes have already been handled locally.
 			return fmt.Errorf("cannot forward a handshake under configured filters")
-		}
-		if empty {
-			continue
 		}
 		if cc.Collection == "" && (len(f.AllowedCollections) > 0 || len(f.DeniedCollections) > 0) {
 			switch cc.Command {

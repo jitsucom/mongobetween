@@ -34,7 +34,6 @@ type Config struct {
 	pretty     bool
 	clients    []client
 	level      zapcore.Level
-	dynamic    string
 	statsdaddr string
 	logger     *zap.Logger
 	statsd     *statsd.Client
@@ -75,25 +74,12 @@ func (c *Config) Statsd() *statsd.Client {
 }
 
 func (c *Config) Proxies(log *zap.Logger) (proxies []*proxy.Proxy, err error) {
-	d, err := proxy.NewDynamic(c.dynamic, log)
-	if err != nil {
-		return nil, err
-	}
-
-	mongos := make(map[string]*mongo.Mongo)
 	for _, client := range c.clients {
 		m, err := mongo.Connect(log, c.statsd, client.opts, c.ping)
 		if err != nil {
 			return nil, err
 		}
-		mongos[client.address] = m
-	}
-	mongoLookup := func(address string) *mongo.Mongo {
-		return mongos[address]
-	}
-
-	for _, client := range c.clients {
-		p, err := proxy.NewProxy(log, c.statsd, client.label, c.network, client.address, c.unlink, mongoLookup, d, c.filter, c.auth)
+		p, err := proxy.NewProxy(log, c.statsd, client.label, c.network, client.address, c.unlink, m, c.filter, c.auth)
 		if err != nil {
 			return nil, err
 		}
@@ -120,7 +106,7 @@ func parseFlags() (*Config, error) {
 	}
 
 	var unlink, ping, pretty, enableSdamMetrics, enableSdamLogging bool
-	var network, username, password, stats, loglevel, dynamic string
+	var network, username, password, stats, loglevel string
 	var allowedOps, deniedOps, allowedDbs, deniedDbs, allowedColls, deniedColls string
 	var allowedCollsFile string
 	var proxyAuthUsers string
@@ -132,7 +118,6 @@ func parseFlags() (*Config, error) {
 	flag.BoolVar(&ping, "ping", getEnvBool("ping", false), "Ping downstream MongoDB before listening (env: MONGOBETWEEN_PING)")
 	flag.BoolVar(&pretty, "pretty", getEnvBool("pretty", false), "Pretty print logging (env: MONGOBETWEEN_PRETTY)")
 	flag.StringVar(&loglevel, "loglevel", getEnvString("loglevel", "info"), "One of: debug, info, warn, error, dpanic, panic, fatal (env: MONGOBETWEEN_LOGLEVEL)")
-	flag.StringVar(&dynamic, "dynamic", getEnvString("dynamic", ""), "File or URL to query for dynamic configuration (env: MONGOBETWEEN_DYNAMIC)")
 	flag.BoolVar(&enableSdamMetrics, "enable-sdam-metrics", getEnvBool("enable-sdam-metrics", false), "Enable SDAM(Server Discovery And Monitoring) metrics (env: MONGOBETWEEN_ENABLE_SDAM_METRICS)")
 	flag.BoolVar(&enableSdamLogging, "enable-sdam-logging", getEnvBool("enable-sdam-logging", false), "Enable SDAM(Server Discovery And Monitoring) logging (env: MONGOBETWEEN_ENABLE_SDAM_LOGGING)")
 	flag.StringVar(&allowedOps, "allowed-operations", getEnvString("allowed-operations", ""), "Comma-separated list of allowed MongoDB operations (e.g., find,insert,update) (env: MONGOBETWEEN_ALLOWED_OPERATIONS)")
@@ -146,17 +131,22 @@ func parseFlags() (*Config, error) {
 
 	// PrintDefaults includes environment-derived flag defaults. Preserve
 	// their actual values while keeping credentials out of help and errors.
-	for _, name := range []string{"username", "password", "proxy-auth", "dynamic"} {
+	for _, name := range []string{"username", "password", "proxy-auth"} {
 		flag.Lookup(name).DefValue = ""
 	}
 	flag.Parse()
+
+	// An old deployment may rely on a write restriction. Never silently
+	// start against the original upstream without that policy.
+	if os.Getenv("MONGOBETWEEN_DYNAMIC") != "" {
+		return nil, errors.New("MONGOBETWEEN_DYNAMIC is no longer supported: configure upstreams and access rules explicitly")
+	}
 
 	network = expandEnv(network)
 	username = expandEnv(username)
 	password = expandEnv(password)
 	stats = expandEnv(stats)
 	loglevel = expandEnv(loglevel)
-	dynamic = expandEnv(dynamic)
 	requireOps, requireDBs := allowedOps != "", allowedDbs != ""
 	requireColls := allowedColls != "" || allowedCollsFile != ""
 	allowedOps = expandEnv(allowedOps)
@@ -286,7 +276,6 @@ func parseFlags() (*Config, error) {
 		statsdaddr: stats,
 		clients:    clients,
 		level:      level,
-		dynamic:    dynamic,
 		logger:     loggerClient,
 		statsd:     statsdClient,
 		filter:     filter,

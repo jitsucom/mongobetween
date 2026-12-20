@@ -18,8 +18,6 @@ import (
 
 const restartSleep = 1 * time.Second
 
-type MongoLookup func(address string) *mongo.Mongo
-
 type Proxy struct {
 	log    *zap.Logger
 	statsd *statsd.Client
@@ -28,16 +26,18 @@ type Proxy struct {
 	address string
 	unlink  bool
 
-	mongoLookup MongoLookup
-	dynamic     *Dynamic
-	filter      *Filter
-	auth        *AuthConfig
+	upstream *mongo.Mongo
+	filter   *Filter
+	auth     *AuthConfig
 
 	quit chan interface{}
 	kill chan interface{}
 }
 
-func NewProxy(log *zap.Logger, sd *statsd.Client, label, network, address string, unlink bool, mongoLookup MongoLookup, dynamic *Dynamic, filter *Filter, auth *AuthConfig) (*Proxy, error) {
+func NewProxy(log *zap.Logger, sd *statsd.Client, label, network, address string, unlink bool, upstream *mongo.Mongo, filter *Filter, auth *AuthConfig) (*Proxy, error) {
+	if upstream == nil {
+		return nil, fmt.Errorf("missing MongoDB upstream for address %s", address)
+	}
 	if label != "" {
 		log = log.With(zap.String("cluster", label))
 
@@ -58,10 +58,9 @@ func NewProxy(log *zap.Logger, sd *statsd.Client, label, network, address string
 		address: address,
 		unlink:  unlink,
 
-		mongoLookup: mongoLookup,
-		dynamic:     dynamic,
-		filter:      filter,
-		auth:        auth,
+		upstream: upstream,
+		filter:   filter,
+		auth:     auth,
 
 		quit: make(chan interface{}),
 		kill: make(chan interface{}),
@@ -169,7 +168,7 @@ func (p *Proxy) accept(l net.Listener) {
 		opened("connection_opened", []string{})
 		go func() {
 			log.Info("Accept")
-			handleConnection(log, p.statsd, p.address, c, p.mongoLookup, p.dynamic, p.filter, p.auth, p.kill)
+			handleConnection(log, p.statsd, c, p.upstream, p.filter, p.auth, p.kill)
 
 			_ = c.Close()
 			log.Info("Close")
