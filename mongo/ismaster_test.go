@@ -133,7 +133,7 @@ func TestHandshakeResponse(t *testing.T) {
 				&opMsg{reqID: 42, sections: []opMsgSection{&opMsgSectionSingle{msg: doc}}},
 			} {
 				require.True(t, op.IsIsMaster())
-				res, err := handshakeResponse(op, description.TopologyKindReplicaSetWithPrimary, 9)
+				res, err := handshakeResponse(op, description.TopologyKindReplicaSetWithPrimary, 9, false)
 				require.NoError(t, err)
 				_, _, responseTo, _, _, ok := wiremessage.ReadHeader(res.Wm)
 				require.True(t, ok)

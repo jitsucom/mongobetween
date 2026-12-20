@@ -144,6 +144,11 @@ func parseFlags() (*Config, error) {
 	flag.StringVar(&deniedColls, "denied-collections", getEnvString("denied-collections", ""), "Comma-separated list of denied collections in db.collection format (e.g., app_db.sensitive) (env: MONGOBETWEEN_DENIED_COLLECTIONS)")
 	flag.StringVar(&proxyAuthUsers, "proxy-auth", getEnvString("proxy-auth", ""), "Proxy authentication users in format user1:pass1,user2:pass2 (enables SCRAM-SHA-256 auth) (env: MONGOBETWEEN_PROXY_AUTH)")
 
+	// PrintDefaults includes environment-derived flag defaults. Preserve
+	// their actual values while keeping credentials out of help and errors.
+	for _, name := range []string{"username", "password", "proxy-auth", "dynamic"} {
+		flag.Lookup(name).DefValue = ""
+	}
 	flag.Parse()
 
 	network = expandEnv(network)
@@ -152,6 +157,8 @@ func parseFlags() (*Config, error) {
 	stats = expandEnv(stats)
 	loglevel = expandEnv(loglevel)
 	dynamic = expandEnv(dynamic)
+	requireOps, requireDBs := allowedOps != "", allowedDbs != ""
+	requireColls := allowedColls != "" || allowedCollsFile != ""
 	allowedOps = expandEnv(allowedOps)
 	deniedOps = expandEnv(deniedOps)
 	allowedDbs = expandEnv(allowedDbs)
@@ -159,7 +166,11 @@ func parseFlags() (*Config, error) {
 	allowedColls = expandEnv(allowedColls)
 	allowedCollsFile = expandEnv(allowedCollsFile)
 	deniedColls = expandEnv(deniedColls)
+	requiresAuth := proxyAuthUsers != ""
 	proxyAuthUsers = expandEnv(proxyAuthUsers)
+	if requiresAuth && proxyAuthUsers == "" {
+		return nil, errors.New("proxy-auth resolved to an empty value")
+	}
 
 	level := zap.InfoLevel
 	if loglevel != "" {
@@ -245,11 +256,18 @@ func parseFlags() (*Config, error) {
 	// Merge comma-separated and file-based allowed collections
 	allAllowedColls := parseCommaSeparated(allowedColls)
 	allAllowedColls = append(allAllowedColls, fileColls...)
+	if requireColls && len(allAllowedColls) == 0 {
+		return nil, errors.New("configured collection allowlist is empty")
+	}
 
+	ops, dbs := parseCommaSeparated(allowedOps), parseCommaSeparated(allowedDbs)
+	if (requireOps && len(ops) == 0) || (requireDBs && len(dbs) == 0) {
+		return nil, errors.New("configured operation or database allowlist is empty")
+	}
 	filter := proxy.NewFilter(
-		parseCommaSeparated(allowedOps),
+		ops,
 		parseCommaSeparated(deniedOps),
-		parseCommaSeparated(allowedDbs),
+		dbs,
 		parseCommaSeparated(deniedDbs),
 		allAllowedColls,
 		parseCommaSeparated(deniedColls),
@@ -290,7 +308,7 @@ func parseProxyAuth(users string) (*proxy.AuthConfig, error) {
 		}
 		parts := strings.SplitN(pair, ":", 2)
 		if len(parts) != 2 {
-			return nil, fmt.Errorf("invalid proxy-auth format: %s (expected user:pass)", pair)
+			return nil, errors.New("invalid proxy-auth format (expected user:pass)")
 		}
 		username := strings.TrimSpace(parts[0])
 		password := strings.TrimSpace(parts[1])
@@ -302,6 +320,9 @@ func parseProxyAuth(users string) (*proxy.AuthConfig, error) {
 		}
 	}
 
+	if !auth.Enabled {
+		return nil, errors.New("proxy-auth did not contain any users")
+	}
 	return auth, nil
 }
 

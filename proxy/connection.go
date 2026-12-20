@@ -139,6 +139,11 @@ func (c *connection) handleMessage() (err error) {
 		cmdColls := op.CommandsAndCollections()
 		if filterErr := c.filter.CheckAll(cmdColls); filterErr != nil {
 			c.log.Warn("Operation filtered", zap.Error(filterErr), zap.String("command", string(command)), zap.String("collection", collection))
+			// Unacknowledged writes have no response slot. Close the
+			// connection instead of sending an unsolicited reply.
+			if unacknowledged {
+				return filterErr
+			}
 			errRes, buildErr := c.buildFilterErrorResponse(op.RequestID(), filterErr.Error())
 			if buildErr != nil {
 				err = fmt.Errorf("filter denied: %w (failed to build error response: %v)", filterErr, buildErr)
@@ -246,8 +251,8 @@ func (c *connection) handleSaslStart(requestID int32, doc bsoncore.Document) (*m
 
 func (c *connection) handleSaslContinue(requestID int32, doc bsoncore.Document) (*mongo.Message, bool, error) {
 	// Extract conversationId
-	convID, _ := doc.Lookup("conversationId").Int32OK()
-	if convID != c.authState.ConversationID {
+	convID, ok := doc.Lookup("conversationId").Int32OK()
+	if !ok || convID != c.authState.ConversationID {
 		return nil, true, fmt.Errorf("invalid conversationId")
 	}
 
@@ -398,7 +403,7 @@ func (c *connection) roundTrip(msg *mongo.Message, isMaster bool, command mongo.
 	if isMaster {
 		requestID := msg.Op.RequestID()
 		c.log.Debug("Non-proxied ismaster response", zap.Int32("request_id", requestID))
-		return client.HandshakeResponse(msg.Op)
+		return client.HandshakeResponse(msg.Op, c.auth != nil && c.auth.Enabled)
 	}
 
 	return client.RoundTrip(msg, tags)

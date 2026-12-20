@@ -458,14 +458,14 @@ func TestProxyWithFilterAllowedOperations(t *testing.T) {
 		_ = mc.container.Terminate(ctx)
 	}()
 
-	// Create a filter that only allows find and insert operations
+	// Create a filter that allows health checks and only find and insert data operations
 	filter := NewFilter(
-		[]string{"find", "insert"}, // allowed operations
-		nil,                        // denied operations
-		nil,                        // allowed databases
-		nil,                        // denied databases
-		nil,                        // allowed collections
-		nil,                        // denied collections
+		[]string{"find", "insert", "ping"}, // allowed operations
+		nil,                                // denied operations
+		nil,                                // allowed databases
+		nil,                                // denied databases
+		nil,                                // allowed collections
+		nil,                                // denied collections
 	)
 
 	proxy := setupProxyWithFilter(t, mc.uri, proxyPort, filter)
@@ -796,6 +796,12 @@ func TestProxyWithAuthSuccess(t *testing.T) {
 	}()
 
 	time.Sleep(100 * time.Millisecond)
+
+	// Clients that rely on mechanism discovery must negotiate SCRAM-SHA-256.
+	auto := setupClient(t, "localhost", proxyPort, options.Client().SetAuth(options.Credential{
+		Username: "testuser", Password: "testpass",
+	}))
+	require.NoError(t, auto.Disconnect(ctx))
 
 	// Connect with correct credentials
 	client := setupClientWithAuth(t, "localhost", proxyPort, "testuser", "testpass")

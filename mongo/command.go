@@ -19,6 +19,7 @@ const (
 	Aggregate         Command = "aggregate"
 	CommitTransaction Command = "commitTransaction"
 	Count             Command = "count"
+	Create            Command = "create"
 	CreateIndexes     Command = "createIndexes"
 	Delete            Command = "delete"
 	Distinct          Command = "distinct"
@@ -34,6 +35,8 @@ const (
 	IsMaster          Command = "isMaster"
 	Ismaster          Command = "ismaster"
 	GetLastError      Command = "getlasterror"
+	KillCursors       Command = "killCursors"
+	Ping              Command = "ping"
 	ListCollections   Command = "listCollections"
 	ListIndexes       Command = "listIndexes"
 	ListDatabases     Command = "listDatabases"
@@ -43,47 +46,43 @@ const (
 	SaslContinue      Command = "saslContinue"
 )
 
-var collectionCommands = []Command{Aggregate, Count, CreateIndexes, Delete, Distinct, Drop, DropIndexes, Find, FindAndModify, Insert, ListIndexes, MapReduce, Update, GetLastError, SaslStart, SaslContinue}
-var int32Commands = []Command{AbortTransaction, Aggregate, CommitTransaction, DropDatabase, Hello, IsMaster, Ismaster, ListCollections, ListDatabases}
-var int64Commands = []Command{GetMore}
-var arrayCommands = []Command{EndSessions}
-
 func IsWrite(command Command) bool {
 	switch command {
-	case CommitTransaction, CreateIndexes, Delete, Drop, DropIndexes, DropDatabase, FindAndModify, Insert, Update:
+	case CommitTransaction, Create, CreateIndexes, Delete, Drop, DropIndexes, DropDatabase, FindAndModify, Insert, Update:
 		return true
 	}
 	return false
 }
 
+// The first BSON element names the command. Other keys are arguments and
+// cannot establish the operation or target of a request.
 func CommandAndCollection(msg bsoncore.Document) (Command, string) {
-	for _, s := range collectionCommands {
-		value := msg.Lookup(string(s))
-		if col, ok := value.StringValueOK(); ok {
-			return s, col
-		} else if _, ok = value.Int32OK(); ok {
-			return s, ""
-		}
+	first, err := msg.IndexErr(0)
+	if err != nil {
+		return Unknown, ""
 	}
-	for _, s := range int32Commands {
-		value := msg.Lookup(string(s))
-		if value.Data != nil {
-			return s, ""
-		}
+	cmd := Command(first.Key())
+	switch cmd {
+	case "findandmodify":
+		cmd = FindAndModify
+	case "mapreduce":
+		cmd = MapReduce
 	}
-	for _, s := range int64Commands {
-		value := msg.Lookup(string(s))
-		if value.Data != nil {
-			if coll, ok := msg.Lookup("collection").StringValueOK(); ok {
-				return s, coll
-			}
-			return s, ""
+	switch cmd {
+	case AbortTransaction, CommitTransaction, DropDatabase, EndSessions, GetLastError,
+		Hello, IsMaster, Ismaster, ListCollections, ListDatabases, Ping, SaslStart, SaslContinue:
+		return cmd, ""
+	case GetMore:
+		if coll, ok := msg.Lookup("collection").StringValueOK(); ok && coll != "" {
+			return cmd, coll
 		}
-	}
-	for _, s := range arrayCommands {
-		value := msg.Lookup(string(s))
-		if value.Data != nil {
-			return s, ""
+	case Aggregate, Count, Create, CreateIndexes, Delete, Distinct, Drop, DropIndexes,
+		Find, FindAndModify, Insert, KillCursors, ListIndexes, MapReduce, Update:
+		if coll, ok := first.Value().StringValueOK(); ok && coll != "" {
+			return cmd, coll
+		}
+		if cmd == Aggregate && IsIsMasterValueTruthy(first.Value()) {
+			return Aggregate, ""
 		}
 	}
 	return Unknown, ""
@@ -122,13 +121,15 @@ func IsIsMasterValueTruthy(val bsoncore.Value) bool {
 // This handles commands that may reference multiple collections like aggregate with
 // $lookup, $merge, $out, $unionWith stages.
 func CommandsAndCollections(msg bsoncore.Document) []CommandCollection {
+	db, _ := msg.Lookup("$db").StringValueOK()
+	return commandTargets(msg, db)
+}
+
+func commandTargets(msg bsoncore.Document, database string) []CommandCollection {
 	command, collection := CommandAndCollection(msg)
-	if command == Unknown {
+	if command == Unknown || database == "" {
 		return nil
 	}
-
-	// Get the database from $db field
-	database, _ := msg.Lookup("$db").StringValueOK()
 
 	result := []CommandCollection{{
 		Command:    command,
@@ -136,9 +137,13 @@ func CommandsAndCollections(msg bsoncore.Document) []CommandCollection {
 		Collection: collection,
 	}}
 
-	// For aggregate commands, parse the pipeline for additional collections
+	// Views can refer to other collections. Reject unsupported view definitions
+	// under filters instead of treating them like ordinary collection creation.
+	if command == Create && msg.Lookup("viewOn").Data != nil {
+		return nil
+	}
 	if command == Aggregate {
-		result = append(result, extractAggregateCollections(msg, database)...)
+		return pipelineTargets(result, msg.Lookup("pipeline"), database, 0)
 	}
 
 	// For mapReduce, check the out option
@@ -149,144 +154,78 @@ func CommandsAndCollections(msg bsoncore.Document) []CommandCollection {
 	return result
 }
 
-// extractAggregateCollections parses aggregate pipeline stages that reference other collections.
-func extractAggregateCollections(msg bsoncore.Document, defaultDB string) []CommandCollection {
-	var result []CommandCollection
-
-	pipeline, ok := msg.Lookup("pipeline").ArrayOK()
-	if !ok {
-		return result
+// Keep policy checks bounded even when a pipeline contains sub-pipelines.
+// A nil result means that the request cannot be authorized.
+func pipelineTargets(result []CommandCollection, pipeline bsoncore.Value, db string, depth int) []CommandCollection {
+	array, ok := pipeline.ArrayOK()
+	if !ok || depth > 20 {
+		return nil
 	}
-
-	values, err := pipeline.Values()
+	values, err := array.Values()
 	if err != nil {
-		return result
+		return nil
 	}
-
 	for _, val := range values {
 		stage, ok := val.DocumentOK()
 		if !ok {
+			return nil
+		}
+		first, err := stage.IndexErr(0)
+		if err != nil {
+			return nil
+		}
+		name, arg := first.Key(), first.Value()
+		obj, _ := arg.DocumentOK()
+		var target bsoncore.Value
+		switch name {
+		case "$lookup", "$graphLookup":
+			target = obj.Lookup("from")
+		case "$unionWith":
+			target = arg
+		case "$merge":
+			target = arg
+			if obj != nil {
+				target = obj.Lookup("into")
+			}
+		case "$out":
+			target = arg
+		case "$facet":
+			facets, err := obj.Elements()
+			if err != nil {
+				return nil
+			}
+			for _, facet := range facets {
+				result = pipelineTargets(result, facet.Value(), db, depth+1)
+				if result == nil {
+					return nil
+				}
+			}
+			continue
+		default:
 			continue
 		}
 
-		// $lookup stage
-		if lookup := stage.Lookup("$lookup"); lookup.Data != nil {
-			if lookupDoc, ok := lookup.DocumentOK(); ok {
-				if from, ok := lookupDoc.Lookup("from").StringValueOK(); ok {
-					db := defaultDB
-					// Check if there's a db field in lookup (MongoDB 5.1+)
-					if lookupDB, ok := lookupDoc.Lookup("db").StringValueOK(); ok {
-						db = lookupDB
-					}
-					result = append(result, CommandCollection{
-						Command:    Aggregate,
-						Database:   db,
-						Collection: from,
-					})
-				}
+		targetDB := db
+		coll, _ := target.StringValueOK()
+		if ns, ok := target.DocumentOK(); ok {
+			coll, _ = ns.Lookup("coll").StringValueOK()
+			if otherDB, ok := ns.Lookup("db").StringValueOK(); ok {
+				targetDB = otherDB
 			}
 		}
-
-		// $unionWith stage
-		if unionWith := stage.Lookup("$unionWith"); unionWith.Data != nil {
-			// Can be a string (collection name) or document with coll field
-			if coll, ok := unionWith.StringValueOK(); ok {
-				result = append(result, CommandCollection{
-					Command:    Aggregate,
-					Database:   defaultDB,
-					Collection: coll,
-				})
-			} else if unionDoc, ok := unionWith.DocumentOK(); ok {
-				if coll, ok := unionDoc.Lookup("coll").StringValueOK(); ok {
-					db := defaultDB
-					if unionDB, ok := unionDoc.Lookup("db").StringValueOK(); ok {
-						db = unionDB
-					}
-					result = append(result, CommandCollection{
-						Command:    Aggregate,
-						Database:   db,
-						Collection: coll,
-					})
-				}
-			}
+		if coll == "" || targetDB == "" {
+			return nil
 		}
-
-		// $merge stage
-		if merge := stage.Lookup("$merge"); merge.Data != nil {
-			// Can be a string (collection name) or document with into field
-			if coll, ok := merge.StringValueOK(); ok {
-				result = append(result, CommandCollection{
-					Command:    Aggregate,
-					Database:   defaultDB,
-					Collection: coll,
-				})
-			} else if mergeDoc, ok := merge.DocumentOK(); ok {
-				if into := mergeDoc.Lookup("into"); into.Data != nil {
-					if coll, ok := into.StringValueOK(); ok {
-						db := defaultDB
-						if mergeDB, ok := mergeDoc.Lookup("db").StringValueOK(); ok {
-							db = mergeDB
-						}
-						result = append(result, CommandCollection{
-							Command:    Aggregate,
-							Database:   db,
-							Collection: coll,
-						})
-					} else if intoDoc, ok := into.DocumentOK(); ok {
-						if coll, ok := intoDoc.Lookup("coll").StringValueOK(); ok {
-							db := defaultDB
-							if intoDB, ok := intoDoc.Lookup("db").StringValueOK(); ok {
-								db = intoDB
-							}
-							result = append(result, CommandCollection{
-								Command:    Aggregate,
-								Database:   db,
-								Collection: coll,
-							})
-						}
-					}
-				}
-			}
-		}
-
-		// $out stage
-		if out := stage.Lookup("$out"); out.Data != nil {
-			// Can be a string (collection name) or document with db and coll fields
-			if coll, ok := out.StringValueOK(); ok {
-				result = append(result, CommandCollection{
-					Command:    Aggregate,
-					Database:   defaultDB,
-					Collection: coll,
-				})
-			} else if outDoc, ok := out.DocumentOK(); ok {
-				if coll, ok := outDoc.Lookup("coll").StringValueOK(); ok {
-					db := defaultDB
-					if outDB, ok := outDoc.Lookup("db").StringValueOK(); ok {
-						db = outDB
-					}
-					result = append(result, CommandCollection{
-						Command:    Aggregate,
-						Database:   db,
-						Collection: coll,
-					})
-				}
-			}
-		}
-
-		// $graphLookup stage
-		if graphLookup := stage.Lookup("$graphLookup"); graphLookup.Data != nil {
-			if graphDoc, ok := graphLookup.DocumentOK(); ok {
-				if from, ok := graphDoc.Lookup("from").StringValueOK(); ok {
-					result = append(result, CommandCollection{
-						Command:    Aggregate,
-						Database:   defaultDB,
-						Collection: from,
-					})
+		result = append(result, CommandCollection{Command: Aggregate, Database: targetDB, Collection: coll})
+		if name == "$lookup" || name == "$unionWith" {
+			if sub := obj.Lookup("pipeline"); sub.Data != nil {
+				result = pipelineTargets(result, sub, targetDB, depth+1)
+				if result == nil {
+					return nil
 				}
 			}
 		}
 	}
-
 	return result
 }
 

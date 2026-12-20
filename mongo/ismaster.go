@@ -67,7 +67,7 @@ func selectHandshakeServer(t description.Topology, candidates []description.Serv
 // HandshakeResponse answers from the selected upstream's local SDAM view.
 // Without -ping the listener can start before the first topology update.
 // Guessing mongos here would enable retryable writes against a standalone.
-func (m *Mongo) HandshakeResponse(op Operation) (*Message, error) {
+func (m *Mongo) HandshakeResponse(op Operation, proxyAuth bool) (*Message, error) {
 	t := m.Description()
 	version, known := handshakeVersion(t)
 	if !known {
@@ -82,16 +82,16 @@ func (m *Mongo) HandshakeResponse(op Operation) (*Message, error) {
 			return nil, errors.New("no upstream wire version available for handshake")
 		}
 	}
-	return handshakeResponse(op, t.Kind, version)
+	return handshakeResponse(op, t.Kind, version, proxyAuth)
 }
 
 // IsMasterResponse preserves the legacy OP_QUERY helper for callers without
 // an upstream description. Live connections use Mongo.HandshakeResponse.
 func IsMasterResponse(responseTo int32, kind description.TopologyKind) (*Message, error) {
-	return handshakeResponse(&opQuery{reqID: responseTo}, kind, 8)
+	return handshakeResponse(&opQuery{reqID: responseTo}, kind, 8, false)
 }
 
-func handshakeResponse(op Operation, kind description.TopologyKind, version int32) (*Message, error) {
+func handshakeResponse(op Operation, kind description.TopologyKind, version int32, proxyAuth bool) (*Message, error) {
 	var request bsoncore.Document
 	switch req := op.(type) {
 	case *opQuery:
@@ -121,7 +121,12 @@ func handshakeResponse(op Operation, kind description.TopologyKind, version int3
 		doc = append(doc, bson.E{Key: "readOnly", Value: false})
 	} else {
 		// Hide replica set members behind a single mongos endpoint.
-		doc = append(doc, bson.E{Key: "msg", Value: "isdbgrid"}, bson.E{Key: "saslSupportedMechs", Value: bson.A{}})
+		doc = append(doc, bson.E{Key: "msg", Value: "isdbgrid"})
+	}
+	// Advertise the proxy mechanism uniformly, without checking whether a
+	// requested user exists or forwarding an authentication query upstream.
+	if proxyAuth && request.Lookup("saslSupportedMechs").Data != nil {
+		doc = append(doc, bson.E{Key: "saslSupportedMechs", Value: bson.A{"SCRAM-SHA-256"}})
 	}
 	imd, err := bson.Marshal(doc)
 	if err != nil {

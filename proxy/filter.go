@@ -140,7 +140,21 @@ func (f *Filter) CheckAll(cmdColls []mongo.CommandCollection) error {
 		return nil
 	}
 
+	if len(cmdColls) == 0 {
+		return fmt.Errorf("cannot determine operation or target under configured filters")
+	}
 	for _, cc := range cmdColls {
+		if cc.Command == mongo.Unknown || cc.Database == "" {
+			return fmt.Errorf("missing operation or database under configured filters")
+		}
+		if cc.Collection == "" && (len(f.AllowedCollections) > 0 || len(f.DeniedCollections) > 0) {
+			switch cc.Command {
+			case mongo.Ping, mongo.EndSessions, mongo.CommitTransaction, mongo.AbortTransaction:
+				// Driver control messages do not address a collection.
+			default:
+				return fmt.Errorf("operation '%s' has no collection target", cc.Command)
+			}
+		}
 		cmdStr := string(cc.Command)
 
 		// Check operation filters
@@ -148,7 +162,11 @@ func (f *Filter) CheckAll(cmdColls []mongo.CommandCollection) error {
 			return err
 		}
 
-		// Check database filters
+		// Ping is a server health check, even when drivers send it to admin.
+		// Honor operation filters above without granting access to admin data.
+		if cc.Command == mongo.Ping {
+			continue
+		}
 		if err := f.checkDatabase(cc.Database); err != nil {
 			return err
 		}
