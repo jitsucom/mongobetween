@@ -93,6 +93,27 @@ func TestHandshakeVersion(t *testing.T) {
 	assert.Equal(t, int32(8), v)
 }
 
+func TestDirectHandshakeWaitsForDiscovery(t *testing.T) {
+	topo := description.Topology{Kind: description.TopologyKindSingle}
+	peer := description.Server{Kind: description.ServerKindRSGhost, WireVersion: &description.VersionRange{Max: 25}}
+	for _, kind := range []description.ServerKind{description.ServerKindRSGhost, description.ServerKindRSArbiter} {
+		peer.Kind = kind
+		selected, err := selectHandshakeServer(topo, []description.Server{peer})
+		require.NoError(t, err)
+		require.Empty(t, selected)
+	}
+	for _, kind := range []description.ServerKind{description.ServerKindRSPrimary, description.ServerKindRSMember} {
+		peer.Kind = kind
+		selected, err := selectHandshakeServer(topo, []description.Server{peer})
+		require.NoError(t, err)
+		require.Equal(t, []description.Server{peer}, selected)
+	}
+	peer.WireVersion = nil
+	selected, err := selectHandshakeServer(topo, []description.Server{peer})
+	require.NoError(t, err)
+	require.Empty(t, selected)
+}
+
 func TestHandshakeResponse(t *testing.T) {
 	for _, tc := range []struct {
 		command string

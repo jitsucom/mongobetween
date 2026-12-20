@@ -48,6 +48,22 @@ func handshakeVersion(t description.Topology) (int32, bool) {
 	return version, known
 }
 
+// A direct connection can select an uninitialized replica member even with
+// nearest read preference. Return no candidates until discovery has a usable
+// wire version so SelectServer keeps waiting under the same timeout.
+func selectHandshakeServer(t description.Topology, candidates []description.Server) ([]description.Server, error) {
+	nearest := &ReadPref{ReadPref: readpref.Nearest()}
+	selected, err := nearest.SelectServer(t, candidates)
+	if err != nil {
+		return nil, err
+	}
+	t.Servers = selected
+	if _, known := handshakeVersion(t); !known {
+		return nil, nil
+	}
+	return selected, nil
+}
+
 // HandshakeResponse answers from the selected upstream's local SDAM view.
 // Without -ping the listener can start before the first topology update.
 // Guessing mongos here would enable retryable writes against a standalone.
@@ -57,7 +73,7 @@ func (m *Mongo) HandshakeResponse(op Operation) (*Message, error) {
 	if !known {
 		ctx, cancel := context.WithTimeout(m.roundTripCtx, 5*time.Second)
 		defer cancel()
-		if _, err := m.topology.SelectServer(ctx, &ReadPref{ReadPref: readpref.Nearest()}); err != nil {
+		if _, err := m.topology.SelectServer(ctx, Func(selectHandshakeServer)); err != nil {
 			return nil, err
 		}
 		t = m.Description()
