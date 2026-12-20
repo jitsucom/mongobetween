@@ -161,3 +161,36 @@ func TestMissingAddresses(t *testing.T) {
 	_, err := parseFlags()
 	assert.EqualError(t, err, "missing address=uri(s) (set via command line or MONGOBETWEEN_ADDRESSES env var)")
 }
+
+func TestSensitiveFlagDefaultsAndEmptyPolicy(t *testing.T) {
+	oldArgs, oldFlags := os.Args, flag.CommandLine
+	t.Cleanup(func() { os.Args, flag.CommandLine = oldArgs, oldFlags })
+	t.Setenv("MONGOBETWEEN_ADDRESSES", "127.0.0.1:27020=mongodb://localhost:27017")
+	t.Setenv("MONGOBETWEEN_PASSWORD", "private-test-value")
+	t.Setenv("MONGOBETWEEN_PROXY_AUTH", "invalid-test-credential")
+	t.Setenv("MONGOBETWEEN_DYNAMIC", "private-test-url")
+	os.Args = []string{"mongobetween"}
+	resetFlags()
+	_, err := parseFlags()
+	assert.Error(t, err)
+	assert.NotContains(t, err.Error(), "invalid-test-credential")
+	for _, name := range []string{"password", "proxy-auth", "dynamic"} {
+		assert.Empty(t, flag.Lookup(name).DefValue)
+	}
+
+	t.Setenv("EMPTY_TEST_SETTING", "")
+	for _, args := range [][]string{
+		{"-proxy-auth", " , "},
+		{"-proxy-auth", "${EMPTY_TEST_SETTING}"},
+		{"-allowed-collections-file", os.DevNull},
+		{"-allowed-collections", " , "},
+		{"-allowed-operations", "${EMPTY_TEST_SETTING}"},
+		{"-allowed-databases", " , "},
+	} {
+		t.Setenv("MONGOBETWEEN_PROXY_AUTH", "")
+		os.Args = append([]string{"mongobetween"}, args...)
+		resetFlags()
+		_, err = parseFlags()
+		assert.Error(t, err, args[0])
+	}
+}

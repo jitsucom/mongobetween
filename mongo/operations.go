@@ -2,8 +2,10 @@ package mongo
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
@@ -206,8 +208,7 @@ func (q *opQuery) Encode(responseTo int32) []byte {
 		// returnFieldsSelector is optional
 		buffer = append(buffer, q.returnFieldsSelector...)
 	}
-	buffer = bsoncore.UpdateLength(buffer, idx, int32(len(buffer[idx:])))
-	return buffer
+	return finishMessage(buffer, idx)
 }
 
 func (q *opQuery) CursorID() (cursorID int64, ok bool) {
@@ -234,11 +235,17 @@ func (q *opQuery) Unacknowledged() bool {
 }
 
 func (q *opQuery) CommandAndCollection() (Command, string) {
+	if strings.HasSuffix(q.fullCollectionName, ".$cmd") {
+		return CommandAndCollection(q.query)
+	}
 	return Find, q.fullCollectionName
 }
 
 func (q *opQuery) CommandsAndCollections() []CommandCollection {
 	db, coll := splitDBCollection(q.fullCollectionName)
+	if coll == "$cmd" {
+		return commandTargets(q.query, db)
+	}
 	return []CommandCollection{{
 		Command:    Find,
 		Database:   db,
@@ -268,7 +275,6 @@ type opMsgSection interface {
 	isIsMaster() bool
 	append(buffer []byte) []byte
 	commandAndCollection() (Command, string)
-	commandsAndCollections() []CommandCollection
 }
 
 type opMsgSectionSingle struct {
@@ -323,26 +329,22 @@ func (o *opMsgSectionSequence) isIsMaster() bool {
 func (o *opMsgSectionSequence) append(buffer []byte) []byte {
 	buffer = wiremessage.AppendMsgSectionType(buffer, wiremessage.DocumentSequence)
 
-	length := int32(len(o.identifier) + 5)
-	for _, msg := range o.msgs {
-		length += int32(len(msg))
-	}
-
-	buffer = appendi32(buffer, length)
+	start := len(buffer)
+	buffer = appendi32(buffer, 0)
 	buffer = appendCString(buffer, o.identifier)
 	for _, msg := range o.msgs {
 		buffer = append(buffer, msg...)
 	}
-
+	length := len(buffer) - start
+	if length < 0 || length > math.MaxInt32 {
+		return nil
+	}
+	binary.LittleEndian.PutUint32(buffer[start:], uint32(length))
 	return buffer
 }
 
 func (o *opMsgSectionSequence) commandAndCollection() (Command, string) {
 	return Unknown, ""
-}
-
-func (o *opMsgSectionSequence) commandsAndCollections() []CommandCollection {
-	return nil
 }
 
 func (o *opMsgSectionSequence) String() string {
@@ -416,14 +418,14 @@ func (m *opMsg) Encode(responseTo int32) []byte {
 	buffer = wiremessage.AppendMsgFlags(buffer, m.flags)
 	for _, section := range m.sections {
 		buffer = section.append(buffer)
+		if buffer == nil {
+			return nil
+		}
 	}
 	if m.flags&wiremessage.ChecksumPresent == wiremessage.ChecksumPresent {
-		// The checksum is a uint32, but we can use appendi32 to encode it. Overflow/underflow when casting to int32 is
-		// not a concern here because the bytes in the number do not change after casting.
-		buffer = appendi32(buffer, int32(m.checksum))
+		buffer = binary.LittleEndian.AppendUint32(buffer, m.checksum)
 	}
-	buffer = bsoncore.UpdateLength(buffer, idx, int32(len(buffer[idx:])))
-	return buffer
+	return finishMessage(buffer, idx)
 }
 
 func (m *opMsg) IsIsMaster() bool {
@@ -474,13 +476,19 @@ func (m *opMsg) CommandAndCollection() (Command, string) {
 }
 
 func (m *opMsg) CommandsAndCollections() []CommandCollection {
-	cc := []CommandCollection{}
+	var body *opMsgSectionSingle
 	for _, section := range m.sections {
-		if cmds := section.commandsAndCollections(); len(cmds) > 0 {
-			cc = append(cc, cmds...)
+		if single, ok := section.(*opMsgSectionSingle); ok {
+			if body != nil {
+				return nil
+			}
+			body = single
 		}
 	}
-	return cc
+	if body == nil {
+		return nil
+	}
+	return body.commandsAndCollections()
 }
 
 // TransactionDetails See https://github.com/mongodb/specifications/blob/master/source/transactions/transactions.rst
@@ -603,8 +611,7 @@ func (r *opReply) Encode(responseTo int32) []byte {
 	for _, doc := range r.documents {
 		buffer = append(buffer, doc...)
 	}
-	buffer = bsoncore.UpdateLength(buffer, idx, int32(len(buffer[idx:])))
-	return buffer
+	return finishMessage(buffer, idx)
 }
 
 func (r *opReply) IsIsMaster() bool {
@@ -707,8 +714,7 @@ func (g *opGetMore) Encode(responseTo int32) []byte {
 	buffer = wiremessage.AppendGetMoreFullCollectionName(buffer, g.fullCollectionName)
 	buffer = wiremessage.AppendGetMoreNumberToReturn(buffer, g.numberToReturn)
 	buffer = wiremessage.AppendGetMoreCursorID(buffer, g.cursorID)
-	buffer = bsoncore.UpdateLength(buffer, idx, int32(len(buffer[idx:])))
-	return buffer
+	return finishMessage(buffer, idx)
 }
 
 func (g *opGetMore) IsIsMaster() bool {
@@ -806,8 +812,7 @@ func (u *opUpdate) Encode(responseTo int32) []byte {
 	buffer = appendi32(buffer, u.flags)
 	buffer = append(buffer, u.selector...)
 	buffer = append(buffer, u.update...)
-	buffer = bsoncore.UpdateLength(buffer, idx, int32(len(buffer[idx:])))
-	return buffer
+	return finishMessage(buffer, idx)
 }
 
 func (u *opUpdate) IsIsMaster() bool {
@@ -900,8 +905,7 @@ func (i *opInsert) Encode(responseTo int32) []byte {
 	for _, doc := range i.documents {
 		buffer = append(buffer, doc...)
 	}
-	buffer = bsoncore.UpdateLength(buffer, idx, int32(len(buffer[idx:])))
-	return buffer
+	return finishMessage(buffer, idx)
 }
 
 func (i *opInsert) IsIsMaster() bool {
@@ -1001,8 +1005,7 @@ func (d *opDelete) Encode(responseTo int32) []byte {
 	buffer = appendCString(buffer, d.fullCollectionName)
 	buffer = appendi32(buffer, d.flags)
 	buffer = append(buffer, d.selector...)
-	buffer = bsoncore.UpdateLength(buffer, idx, int32(len(buffer[idx:])))
-	return buffer
+	return finishMessage(buffer, idx)
 }
 
 func (d *opDelete) IsIsMaster() bool {
@@ -1091,10 +1094,13 @@ func (k *opKillCursors) Encode(responseTo int32) []byte {
 	var buffer []byte
 	idx, buffer := wiremessage.AppendHeaderStart(buffer, 0, responseTo, wiremessage.OpKillCursors)
 	buffer = wiremessage.AppendKillCursorsZero(buffer)
-	buffer = wiremessage.AppendKillCursorsNumberIDs(buffer, int32(len(k.cursorIDs)))
+	count := len(k.cursorIDs)
+	if count > math.MaxInt32 {
+		return nil
+	}
+	buffer = wiremessage.AppendKillCursorsNumberIDs(buffer, int32(count))
 	buffer = wiremessage.AppendKillCursorsCursorIDs(buffer, k.cursorIDs)
-	buffer = bsoncore.UpdateLength(buffer, idx, int32(len(buffer[idx:])))
-	return buffer
+	return finishMessage(buffer, idx)
 }
 
 func (k *opKillCursors) IsIsMaster() bool {
@@ -1134,8 +1140,16 @@ func (k *opKillCursors) ReadPref() (rp *readpref.ReadPref, ok bool) {
 	return readpref.Primary(), false
 }
 
+func finishMessage(buffer []byte, idx int32) []byte {
+	length := len(buffer[idx:])
+	if length > math.MaxInt32 {
+		return nil
+	}
+	return bsoncore.UpdateLength(buffer, idx, int32(length))
+}
+
 func appendi32(dst []byte, i32 int32) []byte {
-	return append(dst, byte(i32), byte(i32>>8), byte(i32>>16), byte(i32>>24))
+	return bsoncore.AppendInt32(dst, i32)
 }
 
 func appendCString(b []byte, str string) []byte {

@@ -1,7 +1,11 @@
 version: "2"
 linters:
+  enable:
+    - gosec
   exclusions:
     rules:
+      - path: _test.go$
+        linters: [gosec]
       # these operations are deprecated, and we properly parse the replacement message type, but
       # support remains for the deprecated form of encoding
       - path: mongo/operations.go

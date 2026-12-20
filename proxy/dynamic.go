@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
+	"errors"
 	"os"
 	"sync"
 	"time"
@@ -63,7 +63,7 @@ func (d *Dynamic) start(url string, log *zap.Logger) error {
 		for {
 			time.Sleep(10 * time.Second) // TODO make configurable
 			if err := d.poll(url, log); err != nil {
-				log.Error("Error polling dynamic URL", zap.String("url", url), zap.Error(err))
+				log.Error("Error polling dynamic configuration", zap.Error(err))
 			}
 		}
 	}()
@@ -76,14 +76,11 @@ func (d *Dynamic) poll(url string, log *zap.Logger) error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = os.Remove(f.Name()) }()
 	err = f.Close() // Close now, reopen after writing
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = f.Close() // need another Close because reopened below
-		_ = os.Remove(f.Name())
-	}()
 
 	// Copy the input URI to the temporary file before reading. go-getter supports reading from a variety
 	// of input URIs, see https://github.com/hashicorp/go-getter.
@@ -96,15 +93,11 @@ func (d *Dynamic) poll(url string, log *zap.Logger) error {
 		Mode: getter.ClientModeFile,
 	}
 	if err := client.Get(); err != nil {
-		return err
+		// Provider errors can include the original URL and credentials.
+		return errors.New("failed to fetch dynamic configuration")
 	}
 
-	f, err = os.Open(f.Name())
-	if err != nil {
-		return err
-	}
-
-	body, err := io.ReadAll(f)
+	body, err := os.ReadFile(f.Name())
 	if err != nil {
 		return err
 	}

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -277,15 +278,20 @@ func ParseConversationID(val interface{}) (int32, error) {
 	case int32:
 		return v, nil
 	case int64:
-		return int32(v), nil
+		if v >= math.MinInt32 && v <= math.MaxInt32 {
+			return int32(v), nil
+		}
 	case int:
-		return int32(v), nil
+		return ParseConversationID(int64(v))
 	case float64:
-		return int32(v), nil
+		if v >= math.MinInt32 && v <= math.MaxInt32 && v == math.Trunc(v) {
+			return int32(v), nil
+		}
 	case string:
 		i, err := strconv.ParseInt(v, 10, 32)
 		return int32(i), err
 	default:
 		return 0, fmt.Errorf("cannot parse conversationId: %T", val)
 	}
+	return 0, fmt.Errorf("conversationId must be a signed 32-bit integer")
 }
