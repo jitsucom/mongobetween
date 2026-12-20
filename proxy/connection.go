@@ -398,7 +398,7 @@ func (c *connection) roundTrip(msg *mongo.Message, isMaster bool, command mongo.
 	if isMaster {
 		requestID := msg.Op.RequestID()
 		c.log.Debug("Non-proxied ismaster response", zap.Int32("request_id", requestID))
-		return mongo.IsMasterResponse(requestID, client.Description().Kind)
+		return client.HandshakeResponse(msg.Op)
 	}
 
 	return client.RoundTrip(msg, tags)

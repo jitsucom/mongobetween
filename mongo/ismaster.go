@@ -1,9 +1,12 @@
 package mongo
 
 import (
+	"context"
+	"errors"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 	"go.mongodb.org/mongo-driver/v2/x/bsonx/bsoncore"
 	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/description"
 	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/wiremessage"
@@ -12,56 +15,97 @@ import (
 // https://github.com/mongodb/mongo/blob/ca57a4d640aee04ef373a50b24e79d85f0bb91a0/src/mongo/client/constants.h#L50
 const resultFlagAwaitCapable = wiremessage.ReplyFlag(8)
 
-// hard-coded response, emulating an upstream isMaster response from MongoDB
-func IsMasterResponse(responseTo int32, topologyKind description.TopologyKind) (*Message, error) {
-	imd, err := isMasterDocument(topologyKind)
+// The proxy supports MongoDB 4.4 commands. Do not expose newer upstream
+// features (e.g. bulkWrite) that the proxy cannot route and filter yet.
+const proxyMaxWireVersion int32 = 9
+
+func handshakeVersion(t description.Topology) (int32, bool) {
+	if t.Kind == description.TopologyKindLoadBalanced {
+		// The Go driver does not monitor load balancers. Preserve the previous
+		// limit when there is no upstream version to negotiate.
+		return 8, true
+	}
+	version := proxyMaxWireVersion
+	known := false
+	for _, s := range t.Servers {
+		if s.WireVersion != nil && s.Kind != description.Unknown {
+			version = min(version, s.WireVersion.Max)
+			known = true
+		}
+	}
+	return version, known
+}
+
+// HandshakeResponse answers from the selected upstream's local SDAM view.
+// Without -ping the listener can start before the first topology update.
+// Guessing mongos here would enable retryable writes against a standalone.
+func (m *Mongo) HandshakeResponse(op Operation) (*Message, error) {
+	t := m.Description()
+	version, known := handshakeVersion(t)
+	if !known {
+		ctx, cancel := context.WithTimeout(m.roundTripCtx, 5*time.Second)
+		defer cancel()
+		if _, err := m.topology.SelectServer(ctx, &ReadPref{ReadPref: readpref.Nearest()}); err != nil {
+			return nil, err
+		}
+		t = m.Description()
+		version, known = handshakeVersion(t)
+		if !known {
+			return nil, errors.New("no upstream wire version available for handshake")
+		}
+	}
+	return handshakeResponse(op, t.Kind, version)
+}
+
+// IsMasterResponse preserves the legacy OP_QUERY helper for callers without
+// an upstream description. Live connections use Mongo.HandshakeResponse.
+func IsMasterResponse(responseTo int32, kind description.TopologyKind) (*Message, error) {
+	return handshakeResponse(&opQuery{reqID: responseTo}, kind, 8)
+}
+
+func handshakeResponse(op Operation, kind description.TopologyKind, version int32) (*Message, error) {
+	var request bsoncore.Document
+	switch req := op.(type) {
+	case *opQuery:
+		request = req.query
+	case *opMsg:
+		request, _ = req.Document()
+	}
+	primaryKey := "ismaster"
+	if handshakeCommand(request) == Hello {
+		primaryKey = "isWritablePrimary"
+	}
+	// No topologyVersion: monitoring is polling only. Never expose upstream
+	// hosts or ask the client to use exhaust/streaming heartbeats.
+	doc := bson.D{
+		{Key: primaryKey, Value: true},
+		{Key: "helloOk", Value: true},
+		{Key: "maxBsonObjectSize", Value: 16777216},
+		{Key: "maxMessageSizeBytes", Value: 48000000},
+		{Key: "maxWriteBatchSize", Value: 100000},
+		{Key: "localTime", Value: time.Now()},
+		{Key: "logicalSessionTimeoutMinutes", Value: 30},
+		{Key: "maxWireVersion", Value: version},
+		{Key: "minWireVersion", Value: 0},
+		{Key: "ok", Value: 1.0},
+	}
+	if kind == description.TopologyKindSingle {
+		doc = append(doc, bson.E{Key: "readOnly", Value: false})
+	} else {
+		// Hide replica set members behind a single mongos endpoint.
+		doc = append(doc, bson.E{Key: "msg", Value: "isdbgrid"}, bson.E{Key: "saslSupportedMechs", Value: bson.A{}})
+	}
+	imd, err := bson.Marshal(doc)
 	if err != nil {
 		return nil, err
+	}
+	if op.OpCode() == wiremessage.OpMsg {
+		return BuildOpMsgResponse(op.RequestID(), imd)
 	}
 	reply := opReply{
 		flags:       resultFlagAwaitCapable,
 		numReturned: 1,
 		documents:   []bsoncore.Document{imd},
 	}
-	wm := reply.Encode(responseTo)
-	return &Message{
-		Wm: wm,
-		Op: &reply,
-	}, nil
-}
-
-func isMasterDocument(kind description.TopologyKind) (bsoncore.Document, error) {
-	ns := time.Now().UnixNano()
-	ms := ns / 1e6
-	var doc bson.D
-	if kind == description.TopologyKindSingle {
-		doc = bson.D{
-			{Key: "ismaster", Value: true},
-			{Key: "maxBsonObjectSize", Value: 16777216},                  // $numberInt
-			{Key: "maxMessageSizeBytes", Value: 48000000},                // $numberInt
-			{Key: "maxWriteBatchSize", Value: 100000},                    // $numberInt
-			{Key: "localTime", Value: bson.D{{Key: "$date", Value: ms}}}, // $numberLong
-			{Key: "logicalSessionTimeoutMinutes", Value: 30},             // $numberInt
-			{Key: "maxWireVersion", Value: 8},                            // $numberInt
-			{Key: "minWireVersion", Value: 0},                            // $numberInt
-			{Key: "readOnly", Value: false},
-			{Key: "ok", Value: 1.0}, // $numberDouble
-		}
-	} else {
-		// IMPORTANT: if not Single, assumes Sharded!
-		doc = bson.D{
-			{Key: "ismaster", Value: true},
-			{Key: "msg", Value: "isdbgrid"},
-			{Key: "maxBsonObjectSize", Value: 16777216},                  // $numberInt
-			{Key: "maxMessageSizeBytes", Value: 48000000},                // $numberInt
-			{Key: "maxWriteBatchSize", Value: 100000},                    // $numberInt
-			{Key: "localTime", Value: bson.D{{Key: "$date", Value: ms}}}, // $numberLong
-			{Key: "logicalSessionTimeoutMinutes", Value: 30},             // $numberInt
-			{Key: "maxWireVersion", Value: 8},                            // $numberInt
-			{Key: "minWireVersion", Value: 0},                            // $numberInt
-			{Key: "saslSupportedMechs", Value: bson.A{}},                 // empty (proxy doesn't support auth)
-			{Key: "ok", Value: 1.0},                                      // $numberDouble
-		}
-	}
-	return bson.Marshal(doc)
+	return &Message{Wm: reply.Encode(op.RequestID()), Op: &reply}, nil
 }

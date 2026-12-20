@@ -30,6 +30,7 @@ const (
 	FindAndModify     Command = "findAndModify"
 	GetMore           Command = "getMore"
 	Insert            Command = "insert"
+	Hello             Command = "hello"
 	IsMaster          Command = "isMaster"
 	Ismaster          Command = "ismaster"
 	GetLastError      Command = "getlasterror"
@@ -43,7 +44,7 @@ const (
 )
 
 var collectionCommands = []Command{Aggregate, Count, CreateIndexes, Delete, Distinct, Drop, DropIndexes, Find, FindAndModify, Insert, ListIndexes, MapReduce, Update, GetLastError, SaslStart, SaslContinue}
-var int32Commands = []Command{AbortTransaction, Aggregate, CommitTransaction, DropDatabase, IsMaster, Ismaster, ListCollections, ListDatabases}
+var int32Commands = []Command{AbortTransaction, Aggregate, CommitTransaction, DropDatabase, Hello, IsMaster, Ismaster, ListCollections, ListDatabases}
 var int64Commands = []Command{GetMore}
 var arrayCommands = []Command{EndSessions}
 
@@ -89,20 +90,32 @@ func CommandAndCollection(msg bsoncore.Document) (Command, string) {
 }
 
 func IsIsMasterDoc(doc bsoncore.Document) bool {
-	isMaster := doc.Lookup(string(IsMaster))
-	ismaster := doc.Lookup(string(Ismaster))
-	getLastError := doc.Lookup(string(GetLastError))
-	return IsIsMasterValueTruthy(isMaster) || IsIsMasterValueTruthy(ismaster) || IsIsMasterValueTruthy(getLastError)
+	return handshakeCommand(doc) != Unknown
+}
+
+// Only the first key names the command. Handshakes are answered locally
+// before authentication and collection filtering.
+func handshakeCommand(doc bsoncore.Document) Command {
+	first, err := doc.IndexErr(0)
+	if err != nil {
+		return Unknown
+	}
+	cmd := Command(first.Key())
+	switch cmd {
+	case Hello, IsMaster, Ismaster, GetLastError:
+		if IsIsMasterValueTruthy(first.Value()) {
+			return cmd
+		}
+	}
+	return Unknown
 }
 
 func IsIsMasterValueTruthy(val bsoncore.Value) bool {
-	if intValue, isInt := val.Int32OK(); intValue > 0 {
-		return true
-	} else if !isInt {
-		boolValue, isBool := val.BooleanOK()
-		return boolValue && isBool
+	if n, ok := val.AsInt64OK(); ok {
+		return n > 0
 	}
-	return false
+	b, _ := val.BooleanOK()
+	return b
 }
 
 // CommandsAndCollections extracts all command/collection pairs from a BSON document.

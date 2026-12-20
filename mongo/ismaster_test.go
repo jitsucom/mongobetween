@@ -1,11 +1,14 @@
 package mongo
 
 import (
+	"testing"
+
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/x/bsonx/bsoncore"
 	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/description"
 	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/wiremessage"
-	"testing"
 )
 
 func TestIsMasterSingle(t *testing.T) {
@@ -49,4 +52,91 @@ func TestIsMasterSharded(t *testing.T) {
 	msg, ok := doc.Lookup("msg").StringValueOK()
 	assert.True(t, ok)
 	assert.Equal(t, "isdbgrid", msg)
+}
+
+func TestHandshakeVersion(t *testing.T) {
+	server := func(max int32) description.Server {
+		return description.Server{Kind: description.ServerKindMongos, WireVersion: &description.VersionRange{Max: max}}
+	}
+	for _, tc := range []struct {
+		name    string
+		servers []description.Server
+		want    int32
+	}{
+		{"4.2", []description.Server{server(8)}, 8},
+		{"4.4", []description.Server{server(9)}, 9},
+		{"modern", []description.Server{server(25)}, 9},
+		{"rolling upgrade", []description.Server{server(25), server(8)}, 8},
+		{"unavailable peer", []description.Server{{}, server(25)}, 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v, ok := handshakeVersion(description.Topology{Kind: description.TopologyKindSharded, Servers: tc.servers})
+			require.True(t, ok)
+			assert.Equal(t, tc.want, v)
+		})
+	}
+	_, known := handshakeVersion(description.Topology{Servers: []description.Server{{}}})
+	assert.False(t, known)
+	v, known := handshakeVersion(description.Topology{Kind: description.TopologyKindLoadBalanced})
+	assert.True(t, known)
+	assert.Equal(t, int32(8), v)
+}
+
+func TestHandshakeResponse(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		value   any
+		key     string
+	}{
+		{"isMaster", true, "ismaster"},
+		{"ismaster", 1, "ismaster"},
+		{"hello", int64(1), "isWritablePrimary"},
+		{"hello", 1.0, "isWritablePrimary"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			doc, err := bson.Marshal(bson.D{{Key: tc.command, Value: tc.value}, {Key: "$db", Value: "admin"}})
+			require.NoError(t, err)
+			for _, op := range []Operation{
+				&opQuery{reqID: 42, fullCollectionName: "admin.$cmd", query: doc},
+				&opMsg{reqID: 42, sections: []opMsgSection{&opMsgSectionSingle{msg: doc}}},
+			} {
+				require.True(t, op.IsIsMaster())
+				res, err := handshakeResponse(op, description.TopologyKindReplicaSetWithPrimary, 9)
+				require.NoError(t, err)
+				_, _, responseTo, _, _, ok := wiremessage.ReadHeader(res.Wm)
+				require.True(t, ok)
+				assert.Equal(t, int32(42), responseTo)
+				decoded, err := Decode(res.Wm)
+				require.NoError(t, err)
+				var reply bsoncore.Document
+				if op.OpCode() == wiremessage.OpMsg {
+					require.IsType(t, &opMsg{}, decoded)
+					reply, ok = decoded.(*opMsg).Document()
+					require.True(t, ok)
+				} else {
+					require.IsType(t, &opReply{}, decoded)
+					reply = decoded.(*opReply).documents[0]
+				}
+				assert.True(t, reply.Lookup(tc.key).Boolean())
+				assert.True(t, reply.Lookup("helloOk").Boolean())
+				assert.Equal(t, int32(9), reply.Lookup("maxWireVersion").Int32())
+				assert.Equal(t, "isdbgrid", reply.Lookup("msg").StringValue())
+				for _, field := range []string{"hosts", "setName", "topologyVersion"} {
+					assert.Nil(t, reply.Lookup(field).Data)
+				}
+			}
+		})
+	}
+}
+
+func TestHandshakeRequiresAdminCommand(t *testing.T) {
+	for _, doc := range []bson.D{
+		{{Key: "hello", Value: 1}, {Key: "$db", Value: "other"}},
+		{{Key: "find", Value: "test"}, {Key: "hello", Value: 1}, {Key: "$db", Value: "admin"}},
+		{{Key: "hello", Value: false}, {Key: "$db", Value: "admin"}},
+	} {
+		raw, err := bson.Marshal(doc)
+		require.NoError(t, err)
+		assert.False(t, NewOpMsg(raw, nil).Op.IsIsMaster())
+	}
 }
