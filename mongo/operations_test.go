@@ -287,3 +287,15 @@ func TestWrappedQueryCommand(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyWriteAcknowledgementIsNotAHandshake(t *testing.T) {
+	ack := bson.D{{Key: "getlasterror", Value: 1}}
+	for _, cmd := range []bson.D{ack, {{Key: "$query", Value: ack}}} {
+		raw, err := bson.Marshal(cmd)
+		assert.NoError(t, err)
+		op := &opQuery{fullCollectionName: "admin.$cmd", query: raw}
+		assert.False(t, op.IsIsMaster())
+		command, _ := op.CommandAndCollection()
+		assert.Equal(t, GetLastError, command)
+	}
+}
