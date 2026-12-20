@@ -34,6 +34,10 @@ func handshakeVersion(t description.Topology) (int32, bool) {
 		version = min(version, s.WireVersion.Max)
 		// An arbiter or uninitialized replica member alone cannot serve requests.
 		switch s.Kind {
+		case description.ServerKindRSMember:
+			// The driver also uses RSMember for hidden secondaries. These
+			// are selectable only when explicitly connected to a single host.
+			known = known || t.Kind == description.TopologyKindSingle
 		case description.ServerKindStandalone, description.ServerKindMongos,
 			description.ServerKindRSPrimary, description.ServerKindRSSecondary:
 			known = true

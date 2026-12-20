@@ -83,7 +83,12 @@ func TestHandshakeVersion(t *testing.T) {
 		_, known := handshakeVersion(description.Topology{Servers: []description.Server{peer}})
 		assert.False(t, known, kind.String())
 	}
-	v, known := handshakeVersion(description.Topology{Kind: description.TopologyKindLoadBalanced})
+	hidden := server(25)
+	hidden.Kind = description.ServerKindRSMember
+	v, known := handshakeVersion(description.Topology{Kind: description.TopologyKindSingle, Servers: []description.Server{hidden}})
+	assert.True(t, known)
+	assert.Equal(t, int32(9), v)
+	v, known = handshakeVersion(description.Topology{Kind: description.TopologyKindLoadBalanced})
 	assert.True(t, known)
 	assert.Equal(t, int32(8), v)
 }
