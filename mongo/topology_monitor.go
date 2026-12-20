@@ -1,6 +1,7 @@
 package mongo
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"time"
@@ -10,10 +11,16 @@ import (
 	"go.uber.org/zap"
 )
 
-func topologyMonitor(log *zap.Logger, t *topology.Topology) {
+func topologyMonitor(ctx context.Context, log *zap.Logger, t *topology.Topology) {
 	last := t.Description()
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
 	for {
-		time.Sleep(5 * time.Second)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 		desc := t.Description()
 		if !topologyDescriptionEqual(&last, &desc) {
 			log.Info("Topology changed", topologyChangedFields(&last, &desc)...)

@@ -85,15 +85,15 @@ func Connect(log *zap.Logger, sd *statsd.Client, opts *options.ClientOptions, pi
 		log.Info("Ping")
 		err = c.Ping(ctx, readpref.Primary())
 		if err != nil {
+			disconnect(log, c)
 			return nil, err
 		}
 		log.Info("Pong")
 	}
 
 	t := extractTopology(c)
-	go topologyMonitor(log, t)
-
 	rtCtx, rtCancel := context.WithCancel(context.Background())
+	go topologyMonitor(rtCtx, log, t)
 	m := Mongo{
 		log:             log,
 		metrics:         newMetricsHelper(sd),
@@ -119,10 +119,16 @@ func (m *Mongo) cacheGauge(name string, count float64) {
 }
 
 func (m *Mongo) cacheMonitor() {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
 	for {
 		m.cacheGauge("cursors", float64(m.cursors.count()))
 		m.cacheGauge("transactions", float64(m.transactions.count()))
-		time.Sleep(1 * time.Second)
+		select {
+		case <-m.roundTripCtx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }
 
@@ -136,14 +142,18 @@ func (m *Mongo) Close() {
 	}
 
 	m.roundTripCancel()
+	m.cursors.c.Stop()
+	m.transactions.c.Stop()
+	disconnect(m.log, m.client)
+	m.client = nil
+}
 
-	m.log.Info("Disconnect")
+func disconnect(log *zap.Logger, client *mongo.Client) {
+	log.Info("Disconnect")
 	ctx, cancel := context.WithTimeout(context.Background(), disconnectTimeout)
 	defer cancel()
-	err := m.client.Disconnect(ctx)
-	m.client = nil
-	if err != nil {
-		m.log.Info("Error disconnecting", zap.Error(err))
+	if err := client.Disconnect(ctx); err != nil {
+		log.Info("Error disconnecting", zap.Error(err))
 	}
 }
 
