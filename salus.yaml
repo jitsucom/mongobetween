@@ -1,0 +1,9 @@
+# Keep the default enforced scanners and prevent regressions below the patched Go release.
+cascade_config:
+  combine_arrays: true
+enforced_scanners:
+  - GoVersionScanner
+scanner_configs:
+  GoVersionScanner:
+    error:
+      min_version: "1.26.12"
