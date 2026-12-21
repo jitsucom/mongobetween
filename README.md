@@ -154,6 +154,8 @@ mongobetween ":27016=mongodb://${MONGO_USER}:${MONGO_PASS}@localhost:27017/datab
 
 With any filter active, the proxy rejects unknown commands and requests whose targets it cannot determine. Collection filters also reject database-wide commands and view creation. Driver health checks use `ping` and need it on any operation allowlist, even when access to the admin database is restricted. Unfiltered connections retain pass-through behavior. Restrict upstream credentials to the necessary databases and operations.
 
+For `listCollections`, a filter of exactly `{ name: "users" }` checks access to that collection. Broader listings remain blocked under collection filters. An operation allowlist must also include `listCollections` for this check.
+
 Startup fails if a configured allowlist resolves to no entries or proxy authentication resolves to no users. The image runs as UID/GID 65532. Make configuration files readable by this user and Unix socket directories writable by it.
 
 #### Filtering Operations

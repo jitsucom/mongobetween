@@ -138,3 +138,37 @@ func TestDriverControlsUnderFilters(t *testing.T) {
 		require.Error(t, dbOnly.CheckAll([]mongo.CommandCollection{{Command: command, Database: "test"}}))
 	}
 }
+
+func TestListCollectionsPolicy(t *testing.T) {
+	check := func(policy *Filter, filters ...any) error {
+		t.Helper()
+		cmd := bson.D{{Key: "listCollections", Value: 1}, {Key: "$db", Value: "test"}}
+		for _, f := range filters {
+			cmd = append(cmd, bson.E{Key: "filter", Value: f})
+		}
+		raw, err := bson.Marshal(cmd)
+		require.NoError(t, err)
+		return policy.CheckAll(mongo.CommandsAndCollections(raw))
+	}
+
+	users := bson.M{"name": "users"}
+	other := bson.M{"name": "other"}
+	allowed := NewFilter(nil, nil, nil, nil, []string{"test.users"}, nil)
+	require.NoError(t, check(allowed, users))
+	require.Error(t, check(allowed, other))
+	require.Error(t, check(allowed))
+	require.Error(t, check(allowed, bson.M{"name": bson.Regex{Pattern: "^users"}}))
+	require.Error(t, check(allowed, bson.M{"name": bson.M{"$in": bson.A{"users", "other"}}}))
+	require.Error(t, check(allowed, bson.D{{Key: "name", Value: "users"}, {Key: "name", Value: "other"}}))
+	require.Error(t, check(allowed, users, other))
+
+	denied := NewFilter(nil, nil, nil, nil, nil, []string{"test.other"})
+	require.NoError(t, check(denied, users))
+	require.Error(t, check(denied, other))
+	require.Error(t, check(denied, bson.M{"name": ""}))
+	require.Error(t, check(denied))
+	require.Error(t, check(NewFilter([]string{"find"}, nil, nil, nil, nil, nil), users))
+	require.Error(t, check(NewFilter(nil, nil, nil, []string{"test"}, nil, nil), users))
+	// Without collection restrictions, ordinary listings are still permitted.
+	require.NoError(t, check(NewFilter([]string{"listCollections"}, nil, []string{"test"}, nil, nil, nil)))
+}
