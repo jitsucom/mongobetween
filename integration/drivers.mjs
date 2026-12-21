@@ -22,7 +22,13 @@ try {
   assert.equal(heartbeat.reply.topologyVersion, undefined);
   assert.equal(heartbeat.awaited, false);
 
+  // Exercise the exact-name existence check used by PyMongo before create.
+  const listUsers = () => db.listCollections({ name: 'users' }, { nameOnly: true }).toArray();
+  assert.deepEqual(await listUsers(), []);
   const users = await db.createCollection('users');
+  assert.deepEqual((await listUsers()).map(({ name }) => name), ['users']);
+  await assert.rejects(db.listCollections({ name: 'other' }).toArray(), { code: 13 });
+  await assert.rejects(db.listCollections().toArray(), { code: 13 });
   await users.createIndex({ expireAt: 1 }, { expireAfterSeconds: 0 });
   await users.aggregate([{ $collStats: { count: {} } }]).toArray();
   const key = { _id: 'key' };

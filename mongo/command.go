@@ -135,6 +135,19 @@ func commandTargets(msg bsoncore.Document, database string) []CommandCollection 
 		return nil
 	}
 	switch command {
+	case ListCollections:
+		// Drivers such as PyMongo check for an existing collection before
+		// creating it. Only a literal {name: "…"} identifies a single target.
+		// All other filters remain database-wide for collection policy checks.
+		if !uniqueKeys(msg) {
+			return nil
+		}
+		if filter, ok := msg.Lookup("filter").DocumentOK(); ok {
+			fields, err := filter.Elements()
+			if err == nil && len(fields) == 1 && fields[0].Key() == "name" {
+				result[0].Collection, _ = fields[0].Value().StringValueOK()
+			}
+		}
 	case Aggregate, MapReduce:
 		if !uniqueKeys(msg) {
 			return nil
