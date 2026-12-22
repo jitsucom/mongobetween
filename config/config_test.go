@@ -233,6 +233,17 @@ func TestExplicitEmptyPolicyFlags(t *testing.T) {
 		})
 	}
 
+	t.Run("preserve literal file path", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		if err := os.WriteFile(" ", []byte("test.users\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := parse("-allowed-collections-file", " ")
+		if assert.NoError(t, err) {
+			assert.Equal(t, []string{"test.users"}, cfg.filter.AllowedCollections)
+		}
+	})
+
 	// An empty CLI override must never silently disable configured authentication.
 	t.Setenv("MONGOBETWEEN_PROXY_AUTH", "user:private-test-value")
 	_, err = parse("-proxy-auth=")
