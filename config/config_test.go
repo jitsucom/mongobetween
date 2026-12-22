@@ -205,3 +205,40 @@ func TestRemovedDynamicConfigFailsStartup(t *testing.T) {
 	assert.NotContains(t, err.Error(), "private-test-url")
 	assert.Nil(t, flag.Lookup("dynamic"))
 }
+
+func TestExplicitEmptyPolicyFlags(t *testing.T) {
+	oldArgs, oldFlags := os.Args, flag.CommandLine
+	t.Cleanup(func() { os.Args, flag.CommandLine = oldArgs, oldFlags })
+	t.Setenv("MONGOBETWEEN_ADDRESSES", "127.0.0.1:27020=mongodb://localhost:27017")
+	names := []string{"proxy-auth", "allowed-operations", "allowed-databases", "allowed-collections", "allowed-collections-file"}
+	for _, name := range names {
+		t.Setenv(flagNameToEnvName(name), "")
+	}
+
+	parse := func(args ...string) (*Config, error) {
+		os.Args = append([]string{"mongobetween"}, args...)
+		resetFlags()
+		return parseFlags()
+	}
+	// Omitting the flags still permits an unfiltered listener.
+	_, err := parse()
+	assert.NoError(t, err)
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			for _, args := range [][]string{{"-" + name, ""}, {"--" + name + "="}} {
+				cfg, err := parse(args...)
+				assert.Nil(t, cfg)
+				assert.ErrorContains(t, err, name)
+			}
+		})
+	}
+
+	// An empty CLI override must never silently disable configured authentication.
+	t.Setenv("MONGOBETWEEN_PROXY_AUTH", "user:private-test-value")
+	_, err = parse("-proxy-auth=")
+	assert.EqualError(t, err, "-proxy-auth cannot be empty")
+	_, err = parse("-allowed-collections", "test.users", "-allowed-collections-file=")
+	assert.ErrorContains(t, err, "allowed-collections-file")
+	_, err = parse("-allowed-operations", "find", "-allowed-databases", "test", "-allowed-collections", "test.users")
+	assert.NoError(t, err)
+}
