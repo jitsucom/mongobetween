@@ -158,7 +158,7 @@ func parseFlags() (*Config, error) {
 	flag.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "proxy-auth", "allowed-operations", "allowed-databases", "allowed-collections", "allowed-collections-file":
-			if strings.TrimSpace(f.Value.String()) == "" {
+			if f.Value.String() == "" {
 				emptyPolicy = f.Name
 			}
 		}
