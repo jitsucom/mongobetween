@@ -156,7 +156,9 @@ With any filter active, the proxy rejects unknown commands and requests whose ta
 
 For `listCollections`, a filter of exactly `{ name: "users" }` checks access to that collection. Broader listings remain blocked under collection filters. An operation allowlist must also include `listCollections` for this check.
 
-Startup fails if a configured allowlist resolves to no entries or proxy authentication resolves to no users. The image runs as UID/GID 65532. Make configuration files readable by this user and Unix socket directories writable by it.
+Startup fails if a configured allowlist resolves to no entries or proxy authentication resolves to no users. Omit unused allowlist and `-proxy-auth` flags. Passing an empty value on the command line, including an empty override of an environment setting, stops startup.
+
+The image runs as UID/GID 65532. Make configuration files readable by this user and Unix socket directories writable by it.
 
 #### Filtering Operations
 

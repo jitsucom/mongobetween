@@ -152,6 +152,21 @@ func parseFlags() (*Config, error) {
 	}
 	flag.Parse()
 
+	// The shell may already have expanded an unset variable to "". Visit
+	// distinguishes an explicit empty override from an omitted option.
+	var emptyPolicy string
+	flag.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "proxy-auth", "allowed-operations", "allowed-databases", "allowed-collections", "allowed-collections-file":
+			if strings.TrimSpace(f.Value.String()) == "" {
+				emptyPolicy = f.Name
+			}
+		}
+	})
+	if emptyPolicy != "" {
+		return nil, fmt.Errorf("-%s cannot be empty", emptyPolicy)
+	}
+
 	// An old deployment may rely on a write restriction. Never silently
 	// start against the original upstream without that policy.
 	if os.Getenv("MONGOBETWEEN_DYNAMIC") != "" {
