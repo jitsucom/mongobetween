@@ -58,7 +58,7 @@ jobs:
     permissions:
       contents: write # Commit comments only. The analysis job runs read-only.
       pull-requests: read # The GitHub App posts PR reviews.
-    uses: jitsucom/github-workflows/.github/workflows/ai-review.yml@78efafc74adfb6756f84406e82eec8978c65931d # Codex 0.170.0
+    uses: jitsucom/github-workflows/.github/workflows/ai-review.yml@c8da1e83ab4c505d0bd81a41176dda86a796a7af # 1.54.20261228
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       AI_CODE_REVIEW_APP_ID: ${{ secrets.AI_CODE_REVIEW_APP_ID }}
